@@ -1,0 +1,1314 @@
+//! LSP-client: start taalservers (via stdio), houdt geopende documenten synchroon en
+//! verwerkt aanvulling, hover, ga-naar-definitie en diagnostiek (foutcontrole).
+//!
+//! Posities in het LSP-protocol zijn (regel, UTF-16-kolom). De editor werkt met
+//! teken-indexen; `to_lsp_pos` / `from_lsp_pos` rekenen om. Alle tekst is hier al
+//! naar LF genormaliseerd.
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use crate::terminal::Repaint;
+
+// ───────────────────────────── Servers ─────────────────────────────
+
+pub struct ServerSpec {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub cmd: &'static str,
+    pub install: &'static str,
+}
+
+pub const SERVERS: &[ServerSpec] = &[
+    ServerSpec {
+        key: "php",
+        name: "PHP (Intelephense)",
+        cmd: "intelephense --stdio",
+        install: "npm install -g intelephense",
+    },
+    ServerSpec {
+        key: "ts",
+        name: "JavaScript / TypeScript",
+        cmd: "typescript-language-server --stdio",
+        install: "npm install -g typescript typescript-language-server",
+    },
+    ServerSpec {
+        key: "html",
+        name: "HTML / XHTML",
+        cmd: "vscode-html-language-server --stdio",
+        install: "npm install -g vscode-langservers-extracted",
+    },
+    ServerSpec {
+        key: "css",
+        name: "CSS / SCSS / Less",
+        cmd: "vscode-css-language-server --stdio",
+        install: "npm install -g vscode-langservers-extracted",
+    },
+    ServerSpec {
+        key: "json",
+        name: "JSON",
+        cmd: "vscode-json-language-server --stdio",
+        install: "npm install -g vscode-langservers-extracted",
+    },
+    ServerSpec {
+        key: "python",
+        name: "Python (Pyright)",
+        cmd: "pyright-langserver --stdio",
+        install: "npm install -g pyright",
+    },
+    ServerSpec {
+        key: "xml",
+        name: "XML (LemMinX)",
+        cmd: "lemminx",
+        install: "",
+    },
+    ServerSpec {
+        key: "rust",
+        name: "Rust (rust-analyzer)",
+        cmd: "rust-analyzer",
+        install: "rustup component add rust-analyzer",
+    },
+];
+
+pub fn spec(key: &str) -> Option<&'static ServerSpec> {
+    SERVERS.iter().find(|s| s.key == key)
+}
+
+/// Welke server (sleutel) en welke LSP-taal-id bij dit bestand horen.
+pub fn server_for(path: &Path) -> Option<(&'static str, &'static str)> {
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "php" | "phtml" | "php3" | "php4" | "php5" | "phpt" | "inc" => ("php", "php"),
+        "js" | "mjs" | "cjs" => ("ts", "javascript"),
+        "jsx" => ("ts", "javascriptreact"),
+        "ts" | "mts" | "cts" => ("ts", "typescript"),
+        "tsx" => ("ts", "typescriptreact"),
+        "html" | "htm" | "xhtml" => ("html", "html"),
+        "css" => ("css", "css"),
+        "scss" => ("css", "scss"),
+        "less" => ("css", "less"),
+        "json" | "jsonc" => ("json", "json"),
+        "py" | "pyw" => ("python", "python"),
+        "xml" | "xsd" | "xsl" | "xslt" | "svg" | "xaml" | "csproj" | "plist" => ("xml", "xml"),
+        "rs" => ("rust", "rust"),
+        _ => return None,
+    })
+}
+
+/// Splits een opdrachtregel in woorden; "aanhalingstekens" groeperen.
+pub fn split_cmd(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut has = false;
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                has = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if has {
+                    out.push(std::mem::take(&mut cur));
+                    has = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                has = true;
+            }
+        }
+    }
+    if has {
+        out.push(cur);
+    }
+    out
+}
+
+/// Zoekt een programma in PATH (met PATHEXT op Windows, zodat `.cmd`-shims van npm werken).
+pub fn find_program(name: &str) -> Option<PathBuf> {
+    let p = Path::new(name);
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_ascii_lowercase())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let try_file = |base: &Path| -> Option<PathBuf> {
+        if base.extension().is_some() && base.is_file() {
+            return Some(base.to_path_buf());
+        }
+        for e in &exts {
+            let c = PathBuf::from(format!("{}{}", base.display(), e));
+            if c.is_file() {
+                return Some(c);
+            }
+        }
+        if !cfg!(windows) && base.is_file() {
+            return Some(base.to_path_buf());
+        }
+        None
+    };
+    if p.is_absolute() || name.contains('/') || name.contains('\\') {
+        return try_file(p);
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    // npm zet globale programma's in %APPDATA%\npm; die map staat niet altijd in de
+    // PATH van een al draaiend proces (bijv. direct na het installeren van Node).
+    if let Some(ad) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(ad).join("npm"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
+    }
+    for dir in dirs {
+        if let Some(f) = try_file(&dir.join(name)) {
+            return Some(f);
+        }
+    }
+    None
+}
+
+// ───────────────────────────── Posities & URI's ─────────────────────────────
+
+/// Teken-index → (regel, UTF-16-kolom).
+pub fn to_lsp_pos(text: &str, ci: usize) -> (usize, usize) {
+    let mut line = 0;
+    let mut col = 0;
+    for (i, c) in text.chars().enumerate() {
+        if i >= ci {
+            break;
+        }
+        if c == '\n' {
+            line += 1;
+            col = 0;
+        } else {
+            col += c.len_utf16();
+        }
+    }
+    (line, col)
+}
+
+/// (regel, UTF-16-kolom) → teken-index (begrensd tot het einde van de regel/tekst).
+pub fn from_lsp_pos(text: &str, line: usize, col16: usize) -> usize {
+    let mut ci = 0;
+    let mut l = 0;
+    let mut chars = text.chars().peekable();
+    while l < line {
+        match chars.next() {
+            Some('\n') => {
+                l += 1;
+                ci += 1;
+            }
+            Some(_) => ci += 1,
+            None => return ci,
+        }
+    }
+    let mut c16 = 0;
+    while c16 < col16 {
+        match chars.peek() {
+            Some('\n') | None => break,
+            Some(c) => {
+                c16 += c.len_utf16();
+                ci += 1;
+                chars.next();
+            }
+        }
+    }
+    ci
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Pad → `file:///C:/map/bestand.php`. De stationsletter wordt klein geschreven,
+/// zodat URI's van verschillende servers op elkaar passen.
+pub fn path_to_uri(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s).to_string();
+    let mut s = if s.starts_with('/') { s } else { format!("/{s}") };
+    if s.len() >= 3 && s.as_bytes()[2] == b':' {
+        let d = s[1..2].to_ascii_lowercase();
+        s.replace_range(1..2, &d);
+        // de dubbele punt van de stationsletter niet coderen
+        return format!("file://{}:{}", pct_encode(&s[..2]), pct_encode(&s[3..]));
+    }
+    format!("file://{}", pct_encode(&s))
+}
+
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let dec = pct_decode(rest);
+    let b = dec.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[2] == b':' {
+        let mut s = dec[1..].to_string();
+        let d = s[..1].to_ascii_uppercase();
+        s.replace_range(..1, &d);
+        return Some(PathBuf::from(s.replace('/', "\\")));
+    }
+    Some(PathBuf::from(dec))
+}
+
+/// Normaliseert een URI van een server tot dezelfde vorm als `path_to_uri`.
+pub fn norm_uri(uri: &str) -> String {
+    uri_to_path(uri).map(|p| path_to_uri(&p)).unwrap_or_else(|| uri.to_string())
+}
+
+// ───────────────────────────── Typen ─────────────────────────────
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diag {
+    pub line: usize,
+    /// UTF-16-kolom
+    pub col: usize,
+    pub end_line: usize,
+    pub end_col: usize,
+    /// 1 fout, 2 waarschuwing, 3 info, 4 hint
+    pub severity: u8,
+    pub message: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct CItem {
+    pub label: String,
+    pub detail: String,
+    /// LSP CompletionItemKind
+    pub kind: u8,
+    pub sort: String,
+    pub filter: String,
+    pub insert: String,
+    pub snippet: bool,
+    /// bereik dat vervangen wordt: (start, eind) als (regel, utf16-kolom)
+    pub range: Option<((usize, usize), (usize, usize))>,
+    pub extra: Vec<TextEdit>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextEdit {
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Location {
+    pub path: PathBuf,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// Wat de editor van de LSP terugkrijgt.
+pub enum Reply {
+    Completion { uid: u64, seq: u64, items: Vec<CItem> },
+    Hover { uid: u64, seq: u64, text: String },
+    Definition { uid: u64, locs: Vec<Location> },
+    Notice { text: String, error: bool },
+    Diagnostics,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Off,
+    Starting,
+    Running,
+    Failed(String),
+}
+
+enum Pending {
+    Init,
+    Completion { uid: u64, seq: u64 },
+    Hover { uid: u64, seq: u64 },
+    Definition { uid: u64 },
+}
+
+enum Incoming {
+    Msg(Value),
+    Exited(String),
+}
+
+struct Server {
+    stdin: Arc<Mutex<ChildStdin>>,
+    child: Arc<Mutex<Option<Child>>>,
+    next_id: i64,
+    ready: bool,
+    queue: Vec<Value>,
+    docs: HashMap<String, i64>,
+    triggers: Vec<String>,
+}
+
+impl Server {
+    fn write(&self, v: &Value) {
+        let body = v.to_string();
+        if let Ok(mut w) = self.stdin.lock() {
+            let _ = write!(w, "Content-Length: {}\r\n\r\n{}", body.len(), body);
+            let _ = w.flush();
+        }
+    }
+    fn send(&mut self, v: Value) {
+        if self.ready {
+            self.write(&v);
+        } else {
+            self.queue.push(v);
+        }
+    }
+    fn kill(&self) {
+        if let Ok(mut g) = self.child.lock() {
+            if let Some(c) = g.as_mut() {
+                let _ = c.kill();
+            }
+        }
+    }
+}
+
+// ───────────────────────────── Beheer ─────────────────────────────
+
+pub struct Lsp {
+    pub enabled: bool,
+    pub overrides: HashMap<String, String>,
+    root: Option<PathBuf>,
+    servers: HashMap<&'static str, Server>,
+    pub failed: HashMap<&'static str, String>,
+    tx: Sender<(&'static str, Incoming)>,
+    rx: Receiver<(&'static str, Incoming)>,
+    pending: HashMap<(&'static str, i64), Pending>,
+    /// genormaliseerde URI → (pad, diagnostiek)
+    pub diags: HashMap<String, (PathBuf, Vec<Diag>)>,
+    pub log: Vec<String>,
+    repaint: Repaint,
+}
+
+impl Lsp {
+    pub fn new(repaint: Repaint) -> Self {
+        let (tx, rx) = channel();
+        Lsp {
+            enabled: true,
+            overrides: HashMap::new(),
+            root: None,
+            servers: HashMap::new(),
+            failed: HashMap::new(),
+            tx,
+            rx,
+            pending: HashMap::new(),
+            diags: HashMap::new(),
+            log: Vec::new(),
+            repaint,
+        }
+    }
+
+    pub fn command_for(&self, key: &str) -> String {
+        self.overrides
+            .get(key)
+            .filter(|s| !s.trim().is_empty())
+            .cloned()
+            .or_else(|| spec(key).map(|s| s.cmd.to_string()))
+            .unwrap_or_default()
+    }
+
+    pub fn state(&self, key: &str) -> State {
+        if let Some(e) = self.failed.get(key) {
+            return State::Failed(e.clone());
+        }
+        match self.servers.get(key) {
+            Some(s) if s.ready => State::Running,
+            Some(_) => State::Starting,
+            None => State::Off,
+        }
+    }
+
+    pub fn triggers(&self, key: &str) -> &[String] {
+        self.servers.get(key).map(|s| s.triggers.as_slice()).unwrap_or(&[])
+    }
+
+    fn logln(&mut self, s: impl Into<String>) {
+        self.log.push(s.into());
+        if self.log.len() > 300 {
+            self.log.drain(0..100);
+        }
+    }
+
+    /// Nieuwe projectmap: alle servers stoppen (ze worden per root gestart).
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        if self.root != root {
+            self.shutdown_all();
+            self.root = root;
+        }
+    }
+
+    /// Alles stoppen en mislukte servers opnieuw laten proberen.
+    pub fn restart(&mut self) {
+        self.shutdown_all();
+        self.failed.clear();
+    }
+
+    pub fn shutdown_all(&mut self) {
+        for (_, s) in self.servers.drain() {
+            s.write(&json!({"jsonrpc":"2.0","id":999_999,"method":"shutdown","params":null}));
+            s.write(&json!({"jsonrpc":"2.0","method":"exit","params":null}));
+            let child = s.child.clone();
+            thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(800));
+                if let Ok(mut g) = child.lock() {
+                    if let Some(c) = g.as_mut() {
+                        let _ = c.kill();
+                    }
+                }
+            });
+        }
+        self.pending.clear();
+        self.diags.clear();
+    }
+
+    /// Start de server voor `key` als die nog niet draait. `false` als dat niet lukt.
+    fn ensure(&mut self, key: &'static str) -> bool {
+        if !self.enabled || self.failed.contains_key(key) {
+            return false;
+        }
+        if self.servers.contains_key(key) {
+            return true;
+        }
+        let cmd = self.command_for(key);
+        let parts = split_cmd(&cmd);
+        let Some(prog) = parts.first() else {
+            self.failed.insert(key, "geen opdracht ingesteld".into());
+            return false;
+        };
+        let Some(exe) = find_program(prog) else {
+            self.failed.insert(key, format!("'{prog}' niet gevonden in PATH"));
+            return false;
+        };
+        let mut c = Command::new(&exe);
+        c.args(&parts[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(r) = &self.root {
+            c.current_dir(r);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = match c.spawn() {
+            Ok(ch) => ch,
+            Err(e) => {
+                self.failed.insert(key, format!("starten mislukt: {e}"));
+                return false;
+            }
+        };
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let errbuf = Arc::new(Mutex::new(Vec::<String>::new()));
+        {
+            let eb = errbuf.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if let Ok(mut g) = eb.lock() {
+                        g.push(line);
+                        if g.len() > 50 {
+                            g.remove(0);
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let tx = self.tx.clone();
+            let rp = self.repaint.clone();
+            let eb = errbuf.clone();
+            thread::spawn(move || {
+                let mut rd = BufReader::new(stdout);
+                loop {
+                    match read_message(&mut rd) {
+                        Some(v) => {
+                            if tx.send((key, Incoming::Msg(v))).is_err() {
+                                break;
+                            }
+                            rp();
+                        }
+                        None => {
+                            let tail = eb.lock().map(|g| g.join("\n")).unwrap_or_default();
+                            let _ = tx.send((key, Incoming::Exited(tail)));
+                            rp();
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        let srv = Server {
+            stdin: Arc::new(Mutex::new(stdin)),
+            child: Arc::new(Mutex::new(Some(child))),
+            next_id: 1,
+            ready: false,
+            queue: Vec::new(),
+            docs: HashMap::new(),
+            triggers: Vec::new(),
+        };
+        let root_uri = self.root.as_deref().map(path_to_uri);
+        let folders = match (&self.root, &root_uri) {
+            (Some(r), Some(u)) => json!([{
+                "uri": u,
+                "name": r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            }]),
+            _ => Value::Null,
+        };
+        let init = json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "processId": std::process::id(),
+                "clientInfo": {"name": "SuosStorm", "version": env!("CARGO_PKG_VERSION")},
+                "rootUri": root_uri,
+                "rootPath": self.root.as_ref().map(|r| r.display().to_string()),
+                "workspaceFolders": folders,
+                "initializationOptions": {
+                    "provideFormatter": false,
+                    "storagePath": std::env::temp_dir().join("suosstorm-lsp").display().to_string(),
+                },
+                "capabilities": {
+                    "general": {"positionEncodings": ["utf-16"]},
+                    "workspace": {"configuration": true, "workspaceFolders": true},
+                    "textDocument": {
+                        "synchronization": {"didSave": true, "dynamicRegistration": false},
+                        "completion": {
+                            "completionItem": {
+                                "snippetSupport": true,
+                                "documentationFormat": ["markdown", "plaintext"],
+                                "insertReplaceSupport": false,
+                                "labelDetailsSupport": true
+                            },
+                            "contextSupport": true
+                        },
+                        "hover": {"contentFormat": ["markdown", "plaintext"]},
+                        "definition": {"linkSupport": true},
+                        "publishDiagnostics": {"relatedInformation": false}
+                    },
+                    "window": {"workDoneProgress": false}
+                }
+            }
+        });
+        srv.write(&init);
+        self.pending.insert((key, 0), Pending::Init);
+        self.servers.insert(key, srv);
+        self.logln(format!("[{key}] gestart: {}", exe.display()));
+        true
+    }
+
+    fn request(&mut self, key: &'static str, method: &str, params: Value, p: Pending) {
+        let Some(s) = self.servers.get_mut(key) else { return };
+        let id = s.next_id;
+        s.next_id += 1;
+        s.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
+        self.pending.insert((key, id), p);
+    }
+
+    fn notify(&mut self, key: &str, method: &str, params: Value) {
+        if let Some(s) = self.servers.get_mut(key) {
+            s.send(json!({"jsonrpc":"2.0","method":method,"params":params}));
+        }
+    }
+
+    // ─────────── Documenten ───────────
+
+    pub fn did_open(&mut self, path: &Path, text: &str) {
+        let Some((key, lang_id)) = server_for(path) else { return };
+        if !self.ensure(key) {
+            return;
+        }
+        let uri = path_to_uri(path);
+        let s = self.servers.get_mut(key).unwrap();
+        if s.docs.contains_key(&uri) {
+            return;
+        }
+        s.docs.insert(uri.clone(), 1);
+        s.send(json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument": {"uri": uri, "languageId": lang_id, "version": 1, "text": text}
+        }}));
+    }
+
+    pub fn did_change(&mut self, path: &Path, text: &str) {
+        let Some((key, _)) = server_for(path) else { return };
+        let uri = path_to_uri(path);
+        let Some(s) = self.servers.get_mut(key) else { return };
+        let Some(v) = s.docs.get_mut(&uri) else {
+            return self.did_open(path, text);
+        };
+        *v += 1;
+        let ver = *v;
+        s.send(json!({"jsonrpc":"2.0","method":"textDocument/didChange","params":{
+            "textDocument": {"uri": uri, "version": ver},
+            "contentChanges": [{"text": text}]
+        }}));
+    }
+
+    pub fn did_save(&mut self, path: &Path) {
+        let Some((key, _)) = server_for(path) else { return };
+        let uri = path_to_uri(path);
+        if self.servers.get(key).map(|s| s.docs.contains_key(&uri)).unwrap_or(false) {
+            self.notify(key, "textDocument/didSave", json!({"textDocument": {"uri": uri}}));
+        }
+    }
+
+    pub fn did_close(&mut self, path: &Path) {
+        let Some((key, _)) = server_for(path) else { return };
+        let uri = path_to_uri(path);
+        let Some(s) = self.servers.get_mut(key) else { return };
+        if s.docs.remove(&uri).is_some() {
+            s.send(json!({"jsonrpc":"2.0","method":"textDocument/didClose","params":{
+                "textDocument": {"uri": uri}
+            }}));
+        }
+        self.diags.remove(&uri);
+    }
+
+    /// Diagnostiek voor een geopend bestand.
+    pub fn diags_for(&self, path: &Path) -> &[Diag] {
+        self.diags.get(&path_to_uri(path)).map(|x| x.1.as_slice()).unwrap_or(&[])
+    }
+
+    /// Is er een draaiende server die dit bestand geopend heeft?
+    pub fn has_doc(&self, path: &Path) -> bool {
+        server_for(path)
+            .and_then(|(k, _)| self.servers.get(k))
+            .map(|s| s.docs.contains_key(&path_to_uri(path)))
+            .unwrap_or(false)
+    }
+
+    fn doc_pos(&self, path: &Path, (l, c): (usize, usize)) -> Option<(&'static str, Value)> {
+        let (key, _) = server_for(path)?;
+        let s = self.servers.get(key)?;
+        let uri = path_to_uri(path);
+        if !s.docs.contains_key(&uri) {
+            return None;
+        }
+        Some((key, json!({"textDocument": {"uri": uri}, "position": {"line": l, "character": c}})))
+    }
+
+    // ─────────── Verzoeken (posities als (regel, utf16-kolom)) ───────────
+
+    pub fn completion(&mut self, path: &Path, pos: (usize, usize), uid: u64, seq: u64, trigger: Option<char>) -> bool {
+        let Some((key, mut params)) = self.doc_pos(path, pos) else { return false };
+        params["context"] = match trigger {
+            Some(c) => json!({"triggerKind": 2, "triggerCharacter": c.to_string()}),
+            None => json!({"triggerKind": 1}),
+        };
+        self.request(key, "textDocument/completion", params, Pending::Completion { uid, seq });
+        true
+    }
+
+    pub fn hover(&mut self, path: &Path, pos: (usize, usize), uid: u64, seq: u64) -> bool {
+        let Some((key, params)) = self.doc_pos(path, pos) else { return false };
+        self.request(key, "textDocument/hover", params, Pending::Hover { uid, seq });
+        true
+    }
+
+    pub fn definition(&mut self, path: &Path, pos: (usize, usize), uid: u64) -> bool {
+        let Some((key, params)) = self.doc_pos(path, pos) else { return false };
+        self.request(key, "textDocument/definition", params, Pending::Definition { uid });
+        true
+    }
+
+    // ─────────── Berichten verwerken ───────────
+
+    pub fn poll(&mut self) -> Vec<Reply> {
+        let mut out = Vec::new();
+        while let Ok((key, m)) = self.rx.try_recv() {
+            match m {
+                Incoming::Exited(tail) => {
+                    if self.servers.remove(key).is_some() {
+                        let last = tail.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                        let why = if last.is_empty() { "server is gestopt".to_string() } else { last };
+                        self.logln(format!("[{key}] gestopt: {tail}"));
+                        self.failed.insert(key, why.clone());
+                        self.diags.retain(|u, _| {
+                            uri_to_path(u).and_then(|p| server_for(&p)).map(|x| x.0 != key).unwrap_or(true)
+                        });
+                        let name = spec(key).map(|s| s.name).unwrap_or(key);
+                        out.push(Reply::Notice { text: format!("Taalserver {name} gestopt: {why}"), error: true });
+                    }
+                }
+                Incoming::Msg(v) => self.handle(key, v, &mut out),
+            }
+        }
+        out
+    }
+
+    fn handle(&mut self, key: &'static str, v: Value, out: &mut Vec<Reply>) {
+        let method = v.get("method").and_then(|m| m.as_str()).map(|s| s.to_string());
+        let id = v.get("id").cloned();
+        match (method, id) {
+            // Antwoord op een verzoek van ons
+            (None, Some(id)) => {
+                let Some(id) = id.as_i64() else { return };
+                let Some(p) = self.pending.remove(&(key, id)) else { return };
+                if let Some(err) = v.get("error") {
+                    let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("?");
+                    self.logln(format!("[{key}] fout: {msg}"));
+                    if matches!(p, Pending::Init) {
+                        self.failed.insert(key, format!("initialisatie mislukt: {msg}"));
+                        if let Some(s) = self.servers.remove(key) {
+                            s.kill();
+                        }
+                    }
+                    return;
+                }
+                let res = v.get("result").cloned().unwrap_or(Value::Null);
+                match p {
+                    Pending::Init => {
+                        let Some(s) = self.servers.get_mut(key) else { return };
+                        s.triggers = res
+                            .pointer("/capabilities/completionProvider/triggerCharacters")
+                            .and_then(|t| t.as_array())
+                            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                            .unwrap_or_default();
+                        s.ready = true;
+                        s.write(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+                        for m in std::mem::take(&mut s.queue) {
+                            s.write(&m);
+                        }
+                        self.logln(format!("[{key}] klaar"));
+                    }
+                    Pending::Completion { uid, seq } => {
+                        let (items, _incomplete) = parse_completion(&res);
+                        out.push(Reply::Completion { uid, seq, items });
+                    }
+                    Pending::Hover { uid, seq } => {
+                        let text = parse_hover(&res);
+                        out.push(Reply::Hover { uid, seq, text });
+                    }
+                    Pending::Definition { uid } => {
+                        out.push(Reply::Definition { uid, locs: parse_locations(&res) });
+                    }
+                }
+            }
+            // Verzoek van de server aan ons: altijd antwoorden
+            (Some(m), Some(id)) => {
+                let result = match m.as_str() {
+                    "workspace/configuration" => {
+                        let n = v.pointer("/params/items").and_then(|i| i.as_array()).map(|a| a.len()).unwrap_or(1);
+                        Value::Array(vec![json!({}); n])
+                    }
+                    "workspace/workspaceFolders" => match &self.root {
+                        Some(r) => json!([{"uri": path_to_uri(r), "name": r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()}]),
+                        None => Value::Null,
+                    },
+                    "window/showMessageRequest" => Value::Null,
+                    _ => Value::Null,
+                };
+                if let Some(s) = self.servers.get(key) {
+                    s.write(&json!({"jsonrpc":"2.0","id":id,"result":result}));
+                }
+            }
+            // Notificatie
+            (Some(m), None) => match m.as_str() {
+                "textDocument/publishDiagnostics" => {
+                    let Some(uri) = v.pointer("/params/uri").and_then(|u| u.as_str()) else { return };
+                    let uri = norm_uri(uri);
+                    let list = v.pointer("/params/diagnostics").cloned().unwrap_or(Value::Null);
+                    let d = parse_diags(&list, key);
+                    match uri_to_path(&uri) {
+                        Some(p) if !d.is_empty() => {
+                            self.diags.insert(uri, (p, d));
+                        }
+                        _ => {
+                            self.diags.remove(&uri);
+                        }
+                    }
+                    out.push(Reply::Diagnostics);
+                }
+                "window/showMessage" | "window/logMessage" => {
+                    let t = v.pointer("/params/type").and_then(|t| t.as_i64()).unwrap_or(4);
+                    let msg = v.pointer("/params/message").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                    self.logln(format!("[{key}] {msg}"));
+                    if m == "window/showMessage" && t <= 2 {
+                        out.push(Reply::Notice { text: msg, error: t == 1 });
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+}
+
+impl Drop for Lsp {
+    fn drop(&mut self) {
+        for (_, s) in self.servers.drain() {
+            s.write(&json!({"jsonrpc":"2.0","method":"exit","params":null}));
+            s.kill();
+        }
+    }
+}
+
+/// Leest één `Content-Length`-bericht; `None` bij einde van de stroom.
+fn read_message<R: BufRead>(rd: &mut R) -> Option<Value> {
+    loop {
+        let mut len: Option<usize> = None;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if rd.read_line(&mut line).ok()? == 0 {
+                return None;
+            }
+            let l = line.trim_end();
+            if l.is_empty() {
+                if len.is_some() {
+                    break;
+                }
+                continue;
+            }
+            if let Some((k, v)) = l.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("content-length") {
+                    len = v.trim().parse().ok();
+                }
+            }
+        }
+        let mut buf = vec![0u8; len?];
+        rd.read_exact(&mut buf).ok()?;
+        if let Ok(v) = serde_json::from_slice(&buf) {
+            return Some(v);
+        }
+    }
+}
+
+// ───────────────────────────── Antwoorden ontleden ─────────────────────────────
+
+fn pos_of(v: &Value) -> (usize, usize) {
+    (
+        v.get("line").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+        v.get("character").and_then(|x| x.as_u64()).unwrap_or(0) as usize,
+    )
+}
+
+fn range_of(v: &Value) -> Option<((usize, usize), (usize, usize))> {
+    Some((pos_of(v.get("start")?), pos_of(v.get("end")?)))
+}
+
+fn parse_diags(list: &Value, key: &str) -> Vec<Diag> {
+    let mut out: Vec<Diag> = list
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| {
+                    let ((line, col), (end_line, end_col)) = range_of(d.get("range")?)?;
+                    Some(Diag {
+                        line,
+                        col,
+                        end_line,
+                        end_col,
+                        severity: d.get("severity").and_then(|s| s.as_u64()).unwrap_or(1) as u8,
+                        message: d.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string(),
+                        source: d
+                            .get("source")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or(key)
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|d| (d.line, d.col));
+    out
+}
+
+fn parse_completion(res: &Value) -> (Vec<CItem>, bool) {
+    let (arr, incomplete) = if let Some(a) = res.as_array() {
+        (a.clone(), false)
+    } else {
+        (
+            res.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default(),
+            res.get("isIncomplete").and_then(|b| b.as_bool()).unwrap_or(false),
+        )
+    };
+    let items = arr
+        .iter()
+        .filter_map(|it| {
+            let label = it.get("label")?.as_str()?.to_string();
+            let te = it.get("textEdit");
+            let (insert, range) = match te {
+                Some(t) => (
+                    t.get("newText").and_then(|x| x.as_str()).unwrap_or(&label).to_string(),
+                    t.get("range").or_else(|| t.get("replace")).and_then(range_of),
+                ),
+                None => (
+                    it.get("insertText").and_then(|x| x.as_str()).unwrap_or(&label).to_string(),
+                    None,
+                ),
+            };
+            let detail = it
+                .get("detail")
+                .and_then(|x| x.as_str())
+                .or_else(|| it.pointer("/labelDetails/description").and_then(|x| x.as_str()))
+                .unwrap_or("")
+                .to_string();
+            let extra = it
+                .get("additionalTextEdits")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| {
+                            let (s, en) = range_of(e.get("range")?)?;
+                            Some(TextEdit { start: s, end: en, text: e.get("newText")?.as_str()?.to_string() })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(CItem {
+                sort: it.get("sortText").and_then(|x| x.as_str()).unwrap_or(&label).to_string(),
+                filter: it.get("filterText").and_then(|x| x.as_str()).unwrap_or(&label).to_string(),
+                kind: it.get("kind").and_then(|k| k.as_u64()).unwrap_or(0) as u8,
+                snippet: it.get("insertTextFormat").and_then(|f| f.as_u64()) == Some(2),
+                label,
+                detail,
+                insert,
+                range,
+                extra,
+            })
+        })
+        .collect();
+    (items, incomplete)
+}
+
+fn parse_hover(res: &Value) -> String {
+    fn part(v: &Value) -> String {
+        match v {
+            Value::String(s) => s.clone(),
+            Value::Object(o) => {
+                let val = o.get("value").and_then(|x| x.as_str()).unwrap_or("");
+                match o.get("language").and_then(|l| l.as_str()) {
+                    Some(l) => format!("```{l}\n{val}\n```"),
+                    None => val.to_string(),
+                }
+            }
+            Value::Array(a) => a.iter().map(part).collect::<Vec<_>>().join("\n\n"),
+            _ => String::new(),
+        }
+    }
+    res.get("contents").map(part).unwrap_or_default().trim().to_string()
+}
+
+fn parse_locations(res: &Value) -> Vec<Location> {
+    let one = |v: &Value| -> Option<Location> {
+        let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
+        let r = v.get("range").or_else(|| v.get("targetSelectionRange"))?;
+        let ((line, col), _) = range_of(r)?;
+        Some(Location { path: uri_to_path(uri)?, line, col })
+    };
+    match res {
+        Value::Array(a) => a.iter().filter_map(one).collect(),
+        Value::Object(_) => one(res).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Verwijdert snippet-syntaxis (`$1`, `${2:naam}`, `$0`). Geeft de tekst en de
+/// cursorpositie (tekenindex) van de eerste tabstop terug.
+pub fn strip_snippet(s: &str) -> (String, Option<usize>) {
+    let mut out = String::new();
+    let mut first: Option<(u32, usize)> = None;
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    let mark = |n: u32, pos: usize, first: &mut Option<(u32, usize)>| {
+        // tabstop 0 is het einde; liever de laagste tabstop > 0
+        let rank = if n == 0 { u32::MAX } else { n };
+        if first.map(|(r, _)| rank < r).unwrap_or(true) {
+            *first = Some((rank, pos));
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() && matches!(chars[i + 1], '$' | '}' | '\\') {
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if c == '$' && i + 1 < chars.len() {
+            if chars[i + 1].is_ascii_digit() {
+                let mut j = i + 1;
+                let mut n = 0u32;
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    n = n * 10 + chars[j].to_digit(10).unwrap();
+                    j += 1;
+                }
+                mark(n, out.chars().count(), &mut first);
+                i = j;
+                continue;
+            }
+            if chars[i + 1] == '{' {
+                let mut j = i + 2;
+                let mut n = 0u32;
+                while j < chars.len() && chars[j].is_ascii_digit() {
+                    n = n * 10 + chars[j].to_digit(10).unwrap();
+                    j += 1;
+                }
+                if j > i + 2 {
+                    mark(n, out.chars().count(), &mut first);
+                    // ${1:standaard} of ${1|a,b|}
+                    let mut depth = 1;
+                    let mut k = j;
+                    let mut inner = String::new();
+                    if k < chars.len() && (chars[k] == ':' || chars[k] == '|') {
+                        k += 1;
+                    }
+                    while k < chars.len() {
+                        match chars[k] {
+                            '{' => depth += 1,
+                            '}' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        inner.push(chars[k]);
+                        k += 1;
+                    }
+                    let inner = inner.trim_end_matches('|');
+                    let inner = inner.split(',').next().unwrap_or("");
+                    let (t, _) = strip_snippet(inner);
+                    out.push_str(&t);
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    (out, first.map(|f| f.1))
+}
+
+pub fn kind_badge(k: u8) -> &'static str {
+    match k {
+        2 | 3 => "f",
+        4 => "c",
+        5 | 10 => "p",
+        6 => "v",
+        7 | 22 => "C",
+        8 => "I",
+        9 => "n",
+        13 => "E",
+        14 => "k",
+        15 => "s",
+        21 => "K",
+        _ => "·",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions() {
+        let t = "ab\n😀x\ny";
+        assert_eq!(to_lsp_pos(t, 0), (0, 0));
+        assert_eq!(to_lsp_pos(t, 3), (1, 0));
+        assert_eq!(to_lsp_pos(t, 4), (1, 2)); // emoji = 2 UTF-16-eenheden
+        assert_eq!(to_lsp_pos(t, 5), (1, 3));
+        assert_eq!(from_lsp_pos(t, 1, 2), 4);
+        assert_eq!(from_lsp_pos(t, 1, 99), 5);
+        assert_eq!(from_lsp_pos(t, 2, 1), 7);
+        assert_eq!(from_lsp_pos(t, 9, 0), 7);
+        for ci in 0..=t.chars().count() {
+            let (l, c) = to_lsp_pos(t, ci);
+            assert_eq!(from_lsp_pos(t, l, c), ci);
+        }
+    }
+
+    #[test]
+    fn uris() {
+        let p = Path::new(r"C:\Users\Jo dy\proj\a#b.php");
+        let u = path_to_uri(p);
+        assert_eq!(u, "file:///c:/Users/Jo%20dy/proj/a%23b.php");
+        assert_eq!(uri_to_path(&u).unwrap(), PathBuf::from(r"C:\Users\Jo dy\proj\a#b.php"));
+        assert_eq!(norm_uri("file:///C%3A/Users/Jo%20dy/proj/a%23b.php"), u);
+        assert_eq!(norm_uri("file:///c:/x/%C3%A9.php"), path_to_uri(Path::new(r"C:\x\é.php")));
+    }
+
+    #[test]
+    fn snippets() {
+        assert_eq!(strip_snippet("foo($1)"), ("foo()".into(), Some(4)));
+        assert_eq!(strip_snippet("foo(${1:\\$a}, ${2:b})$0"), ("foo($a, b)".into(), Some(4)));
+        assert_eq!(strip_snippet("plain"), ("plain".into(), None));
+        assert_eq!(strip_snippet("a$0b"), ("ab".into(), Some(1)));
+        assert_eq!(strip_snippet("${1|x,y|}"), ("x".into(), Some(0)));
+    }
+
+    #[test]
+    fn cmd_split() {
+        assert_eq!(split_cmd("intelephense --stdio"), vec!["intelephense", "--stdio"]);
+        assert_eq!(
+            split_cmd(r#""C:\Program Files\x\ls.exe" --stdio"#),
+            vec![r"C:\Program Files\x\ls.exe", "--stdio"]
+        );
+    }
+
+    /// Echte taalservers. Draai met bijv.:
+    /// `SUOS_LSP_CSS="vscode-css-language-server --stdio" SUOS_LSP_PHP="intelephense --stdio" cargo test real_servers -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_servers() {
+        let dir = std::env::temp_dir().join(format!("suos_lsp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases: Vec<(&str, &str, &str, (usize, usize))> = vec![
+            ("css", "a.css", "a { colr: red; }\nb { co }\n", (1, 6)),
+            ("php", "a.php", "<?php\nfunction hallo(int $x): int { return $x; }\nhal\n$y = ;\nhallo(1);\n", (2, 3)),
+        ];
+        let mut ran = 0;
+        for (key, file, text, pos) in cases {
+            let Ok(cmd) = std::env::var(format!("SUOS_LSP_{}", key.to_uppercase())) else { continue };
+            ran += 1;
+            let mut l = Lsp::new(Arc::new(|| {}));
+            l.overrides.insert(key.into(), cmd);
+            l.set_root(Some(dir.clone()));
+            let p = dir.join(file);
+            std::fs::write(&p, text).unwrap();
+            l.did_open(&p, text);
+            assert!(l.failed.is_empty(), "{:?}", l.failed);
+            let start = std::time::Instant::now();
+            let mut asked = false;
+            let mut got_items = None;
+            while start.elapsed() < std::time::Duration::from_secs(40) {
+                for r in l.poll() {
+                    if let Reply::Completion { items, .. } = r {
+                        got_items = Some(items);
+                    }
+                }
+                if l.state(key) == State::Running && !asked {
+                    l.completion(&p, pos, 1, 1, None);
+                    asked = true;
+                }
+                if got_items.is_some() && !l.diags_for(&p).is_empty() {
+                    break;
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let items = got_items.expect("geen aanvulantwoord");
+            println!("[{key}] {} suggesties, bijv. {:?}", items.len(), items.iter().take(5).map(|i| &i.label).collect::<Vec<_>>());
+            println!("[{key}] diagnostiek: {:?}", l.diags_for(&p).iter().map(|d| (&d.message, d.line, d.severity)).collect::<Vec<_>>());
+            assert!(!items.is_empty());
+            assert!(!l.diags_for(&p).is_empty(), "geen diagnostiek ontvangen");
+            if key == "php" {
+                assert!(items.iter().any(|i| i.label == "hallo"), "eigen functie ontbreekt");
+                // hover op 'hallo' in regel 1
+                l.hover(&p, (1, 10), 1, 2);
+                l.definition(&p, (4, 2), 1);
+                let t = std::time::Instant::now();
+                let (mut h, mut d) = (None, None);
+                while t.elapsed() < std::time::Duration::from_secs(10) && (h.is_none() || d.is_none()) {
+                    for r in l.poll() {
+                        match r {
+                            Reply::Hover { text, .. } => h = Some(text),
+                            Reply::Definition { locs, .. } => d = Some(locs),
+                            _ => {}
+                        }
+                    }
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+                println!("[php] hover: {h:?}\n[php] definitie: {d:?}");
+                assert!(h.unwrap().contains("hallo"));
+                let d = d.unwrap();
+                assert_eq!(d[0].line, 1);
+                assert_eq!(git_key(&d[0].path), git_key(&p));
+            }
+            l.shutdown_all();
+        }
+        assert!(ran > 0, "zet SUOS_LSP_CSS en/of SUOS_LSP_PHP");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        fn git_key(p: &Path) -> String {
+            p.to_string_lossy().to_lowercase()
+        }
+    }
+
+    #[test]
+    fn framing() {
+        let body = r#"{"jsonrpc":"2.0","id":1,"result":null}"#;
+        let raw = format!("Content-Length: {}\r\nContent-Type: x\r\n\r\n{body}", body.len());
+        let mut rd = BufReader::new(raw.as_bytes());
+        let v = read_message(&mut rd).unwrap();
+        assert_eq!(v["id"], 1);
+        assert!(read_message(&mut rd).is_none());
+    }
+
+    #[test]
+    fn parse_results() {
+        let res = json!({"isIncomplete": true, "items": [
+            {"label": "strlen", "kind": 3, "insertTextFormat": 2,
+             "textEdit": {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}, "newText": "strlen($1)"}},
+            {"label": "x"}
+        ]});
+        let (items, inc) = parse_completion(&res);
+        assert!(inc);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].range, Some(((0, 0), (0, 3))));
+        assert!(items[0].snippet);
+        assert_eq!(items[1].insert, "x");
+
+        let h = json!({"contents": {"kind": "markdown", "value": "**hi**"}});
+        assert_eq!(parse_hover(&h), "**hi**");
+        let h = json!({"contents": [{"language": "php", "value": "<?php f()"}, "doc"]});
+        assert_eq!(parse_hover(&h), "```php\n<?php f()\n```\n\ndoc");
+
+        let l = json!([{"targetUri": "file:///c%3A/a/b.php",
+            "targetRange": {"start": {"line": 1, "character": 0}, "end": {"line": 9, "character": 0}},
+            "targetSelectionRange": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 8}}}]);
+        let locs = parse_locations(&l);
+        assert_eq!(locs[0].path, PathBuf::from(r"C:\a\b.php"));
+        assert_eq!((locs[0].line, locs[0].col), (3, 4));
+
+        let d = json!([{"range": {"start": {"line": 2, "character": 1}, "end": {"line": 2, "character": 5}},
+            "severity": 2, "message": "m"}]);
+        let ds = parse_diags(&d, "php");
+        assert_eq!(ds[0].severity, 2);
+        assert_eq!(ds[0].source, "php");
+    }
+}

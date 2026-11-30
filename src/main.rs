@@ -2,8 +2,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(deprecated)]
 
+mod debug;
 mod edit;
+mod git;
 mod highlight;
+mod lsp;
+mod markup;
 mod project;
 mod structure;
 mod terminal;
@@ -52,6 +56,40 @@ const ACCENT: Color32 = Color32::from_rgb(0x4A, 0x9E, 0xFF);
 const ACCENT2: Color32 = Color32::from_rgb(0x9B, 0x6B, 0xFF);
 const ERR: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x68);
 const OK: Color32 = Color32::from_rgb(0x6A, 0xAB, 0x73);
+const WARN: Color32 = Color32::from_rgb(0xE0, 0xA8, 0x3E);
+const INFO: Color32 = Color32::from_rgb(0x7A, 0xA7, 0xD6);
+const GIT_ADDED: Color32 = Color32::from_rgb(0x62, 0x96, 0x55);
+const GIT_MODIFIED: Color32 = Color32::from_rgb(0x68, 0x97, 0xBB);
+const GIT_UNTRACKED: Color32 = Color32::from_rgb(0xD1, 0x67, 0x5A);
+const GIT_DELETED: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
+const GIT_CONFLICT: Color32 = Color32::from_rgb(0xD5, 0x75, 0x6C);
+
+fn sev_color(s: u8) -> Color32 {
+    match s {
+        1 => ERR,
+        2 => WARN,
+        3 => INFO,
+        _ => TEXT_DIM,
+    }
+}
+
+fn sev_icon(s: u8) -> &'static str {
+    match s {
+        1 => "✖",
+        2 => "⚠",
+        _ => "ℹ",
+    }
+}
+
+fn change_color(c: git::Change) -> Color32 {
+    match c {
+        git::Change::Modified | git::Change::Renamed => GIT_MODIFIED,
+        git::Change::Added => GIT_ADDED,
+        git::Change::Untracked => GIT_UNTRACKED,
+        git::Change::Deleted => GIT_DELETED,
+        git::Change::Conflict => GIT_CONFLICT,
+    }
+}
 
 fn kind_color(k: Kind) -> Color32 {
     match k {
@@ -112,6 +150,18 @@ struct Persist {
     show_project: bool,
     show_structure: bool,
     show_bottom: bool,
+    /// Taalservers (LSP) gebruiken
+    lsp_enabled: bool,
+    /// Eigen opdrachten per server (sleutel uit `lsp::SERVERS`)
+    lsp_cmds: HashMap<String, String>,
+    /// Ingebouwde XML/HTML-controle
+    markup_check: bool,
+    /// Breakpoints: (bestand, regel 1-gebaseerd)
+    breakpoints: Vec<(PathBuf, usize)>,
+    debug_port: u16,
+    debug_remote: bool,
+    debug_first_line: bool,
+    debug_maps: Vec<debug::PathMap>,
 }
 
 impl Default for Persist {
@@ -129,6 +179,14 @@ impl Default for Persist {
             show_project: true,
             show_structure: true,
             show_bottom: false,
+            lsp_enabled: true,
+            lsp_cmds: HashMap::new(),
+            markup_check: true,
+            breakpoints: Vec::new(),
+            debug_port: 9003,
+            debug_remote: false,
+            debug_first_line: false,
+            debug_maps: Vec::new(),
         }
     }
 }
@@ -181,6 +239,28 @@ enum Action {
     Settings,
     Shortcuts,
     About,
+    GotoDefinition,
+    QuickDoc,
+    NextProblem,
+    PrevProblem,
+    ToggleProblems,
+    RestartLsp,
+    ToggleGit,
+    GitCommit,
+    GitPush,
+    GitPull,
+    GitRefresh,
+    GitNewBranch,
+    GitInit,
+    DebugFile,
+    DebugListen,
+    DebugResume,
+    DebugStepOver,
+    DebugStepInto,
+    DebugStepOut,
+    DebugStop,
+    ToggleBreakpoint,
+    ToggleDebug,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -192,7 +272,12 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ToggleProject, Action::ToggleStructure, Action::ToggleTerminal, Action::ZoomIn,
     Action::ZoomOut, Action::ZoomReset, Action::RunFile, Action::StopRun, Action::PhpServer,
     Action::RefreshProject, Action::NextTab, Action::PrevTab, Action::Settings,
-    Action::Shortcuts, Action::About,
+    Action::Shortcuts, Action::About, Action::GotoDefinition, Action::QuickDoc,
+    Action::NextProblem, Action::PrevProblem, Action::ToggleProblems, Action::RestartLsp,
+    Action::ToggleGit, Action::GitCommit, Action::GitPush, Action::GitPull, Action::GitRefresh,
+    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugListen,
+    Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
+    Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug,
 ];
 
 impl Action {
@@ -236,6 +321,28 @@ impl Action {
             Action::Settings => "Instellingen…",
             Action::Shortcuts => "Sneltoetsen",
             Action::About => "Over SuosStorm",
+            Action::GotoDefinition => "Ga naar definitie",
+            Action::QuickDoc => "Snelle documentatie",
+            Action::NextProblem => "Volgend probleem",
+            Action::PrevProblem => "Vorig probleem",
+            Action::ToggleProblems => "Problemen",
+            Action::RestartLsp => "Taalservers herstarten",
+            Action::ToggleGit => "Git / Commit",
+            Action::GitCommit => "Git: commit…",
+            Action::GitPush => "Git: push",
+            Action::GitPull => "Git: pull",
+            Action::GitRefresh => "Git: status vernieuwen",
+            Action::GitNewBranch => "Git: nieuwe branch…",
+            Action::GitInit => "Git: repository aanmaken",
+            Action::DebugFile => "Huidig bestand debuggen (Xdebug)",
+            Action::DebugListen => "Luisteren naar PHP-debugverbindingen aan/uit",
+            Action::DebugResume => "Debug: hervatten",
+            Action::DebugStepOver => "Debug: stap over",
+            Action::DebugStepInto => "Debug: stap in",
+            Action::DebugStepOut => "Debug: stap uit",
+            Action::DebugStop => "Debug: stoppen",
+            Action::ToggleBreakpoint => "Breakpoint aan/uit",
+            Action::ToggleDebug => "Debugpaneel",
         }
     }
 
@@ -273,6 +380,23 @@ impl Action {
             Action::PrevTab => "Alt+←",
             Action::Settings => "Ctrl+Alt+S",
             Action::Shortcuts => "F1",
+            Action::GotoDefinition => "Ctrl+B / Ctrl+klik",
+            Action::QuickDoc => "Ctrl+Q",
+            Action::NextProblem => "F2",
+            Action::PrevProblem => "Shift+F2",
+            Action::ToggleProblems => "Alt+6",
+            Action::ToggleGit => "Alt+0",
+            Action::GitCommit => "Ctrl+K",
+            Action::GitPush => "Ctrl+Shift+K",
+            Action::GitPull => "Ctrl+T",
+            Action::DebugFile => "Shift+F9",
+            Action::DebugResume => "F9",
+            Action::DebugStepOver => "F8",
+            Action::DebugStepInto => "F7",
+            Action::DebugStepOut => "Shift+F8",
+            Action::DebugStop => "Ctrl+F2",
+            Action::ToggleBreakpoint => "Ctrl+F8 / klik in kantlijn",
+            Action::ToggleDebug => "Alt+5",
             _ => "",
         }
     }
@@ -306,9 +430,40 @@ struct Tab {
     hl: Option<(u64, LayoutJob)>,
     outline: Option<(u64, Vec<Symbol>)>,
     rev: u64,
+    /// pad waaronder het document bij de taalserver geopend is
+    lsp_path: Option<PathBuf>,
+    lsp_rev: u64,
+    lsp_sent: Instant,
+    /// ingebouwde XML/HTML-controle: (rev, diagnostiek)
+    markup: Option<(u64, Vec<lsp::Diag>)>,
+    /// git-markeringen in de kantlijn: (sleutel, markeringen)
+    gitmarks: Option<(u64, Vec<(usize, git::Mark)>)>,
 }
 
 impl Tab {
+    fn new(uid: u64, path: Option<PathBuf>, text: String, lang: Lang) -> Tab {
+        Tab {
+            uid,
+            path,
+            text,
+            lang,
+            dirty: false,
+            crlf: cfg!(windows),
+            bom: false,
+            read_only: false,
+            sel: (0, 0),
+            pending_sel: None,
+            scroll_line: None,
+            hl: None,
+            outline: None,
+            rev: 1,
+            lsp_path: None,
+            lsp_rev: 0,
+            lsp_sent: Instant::now(),
+            markup: None,
+            gitmarks: None,
+        }
+    }
     fn title(&self) -> String {
         self.path
             .as_ref()
@@ -392,12 +547,94 @@ struct Term {
 enum Bottom {
     Terminal,
     Find,
+    Problems,
+    Git,
+    Debug,
+}
+
+#[derive(Clone)]
+struct CompItem {
+    label: String,
+    detail: String,
+    badge: &'static str,
+    insert: String,
+    snippet: bool,
+    /// vervangbereik (tekenindexen) volgens de taalserver
+    start: Option<usize>,
+    end: Option<usize>,
+    /// extra bewerkingen (bijv. een `use`-regel), tekenindexen
+    extra: Vec<(usize, usize, String)>,
+    filter: String,
+    sort: String,
+}
+
+impl CompItem {
+    fn word(w: String) -> CompItem {
+        CompItem {
+            badge: if w.starts_with('$') { "v" } else { "" },
+            label: w.clone(),
+            detail: String::new(),
+            insert: w.clone(),
+            snippet: false,
+            start: None,
+            end: None,
+            extra: Vec::new(),
+            filter: w.clone(),
+            sort: w,
+        }
+    }
 }
 
 struct Completion {
-    items: Vec<String>,
+    items: Vec<CompItem>,
     sel: usize,
     start: usize,
+}
+
+/// Laatste aanvulresultaat van de taalserver voor een tab.
+struct LspComp {
+    uid: u64,
+    items: Vec<CompItem>,
+}
+
+#[derive(Default)]
+struct Hover {
+    /// (tab-uid, regel, beginkolom van het woord in glyphs)
+    key: Option<(u64, usize, usize)>,
+    pos16: (usize, usize),
+    since: f64,
+    sent: bool,
+    seq: u64,
+    text: Option<String>,
+    quick: bool,
+}
+
+type GitResult = Result<String, String>;
+
+#[derive(Default)]
+struct GitState {
+    /// root van de repository (None = geen repo)
+    root: Option<PathBuf>,
+    checked_root: bool,
+    status: git::Status,
+    /// path_key(absoluut pad) → wijziging
+    by_path: HashMap<String, git::Change>,
+    unchecked: HashSet<String>,
+    message: String,
+    sel: Option<String>,
+    diff: Option<(String, String)>,
+    diff_rx: Option<Receiver<(String, String)>>,
+    busy: Option<(String, Receiver<GitResult>, bool)>,
+    status_rx: Option<Receiver<(Option<PathBuf>, Result<git::Status, String>)>>,
+    /// path_key → (HEAD-oid, inhoud in HEAD)
+    head: HashMap<String, (String, Option<String>)>,
+    head_req: HashSet<String>,
+    head_rx: Option<Receiver<(String, String, Option<String>)>>,
+    head_tx: Option<std::sync::mpsc::Sender<(String, String, Option<String>)>>,
+    refreshed: Option<Instant>,
+    log: Vec<(String, bool)>,
+    focus_msg: bool,
+    branches: Vec<String>,
 }
 
 enum Dialog {
@@ -410,6 +647,8 @@ enum Dialog {
     Settings,
     Shortcuts,
     About,
+    GitRollback { files: Vec<git::FileStatus> },
+    NewBranch { name: String, focus: bool },
 }
 
 enum TreeAct {
@@ -453,6 +692,21 @@ struct SuosStorm {
     last_shift_tap: f64,
     title: String,
     structure_filter: String,
+    lsp: lsp::Lsp,
+    /// servers waarvoor al een melding "niet gevonden" is getoond
+    lsp_notified: HashSet<&'static str>,
+    comp_seq: u64,
+    /// openstaand aanvulverzoek (tab-uid, volgnummer)
+    comp_wanted: Option<(u64, u64)>,
+    lsp_comp: Option<LspComp>,
+    hover: Hover,
+    git: GitState,
+    dbg: debug::Debugger,
+    dbg_eval: String,
+    /// uitgeklapte variabelen (fullname)
+    dbg_open: HashSet<String>,
+    /// tijdstip waarop "debuggen" een script startte (voor de melding als Xdebug niet verbindt)
+    dbg_run: Option<Instant>,
 }
 
 // ───────────────────────────── Hulpfuncties ─────────────────────────────
@@ -601,6 +855,13 @@ fn setup_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "suos_ui".into());
     }
+    // Reserve voor symbolen (⎇, ✖, ⚠, …) die niet in de hoofdlettertypen staan
+    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\seguisym.ttf") {
+        fonts.font_data.insert("suos_sym".into(), egui::FontData::from_owned(b));
+        for fam in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.entry(fam).or_default().push("suos_sym".into());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -669,6 +930,168 @@ fn paint_cross(p: &egui::Painter, c: Pos2, col: Color32) {
     let st = Stroke::new(1.3, col);
     p.line_segment([c + vec2(-s, -s), c + vec2(s, s)], st);
     p.line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
+}
+
+fn value_color(v: &debug::Var) -> Color32 {
+    match v.typ.as_str() {
+        "string" => STRING,
+        "int" | "float" => NUMBER,
+        "bool" | "null" | "uninitialized" => KEYWORD,
+        "array" | "object" => TYPE,
+        _ => TEXT,
+    }
+}
+
+/// Eén variabele (met uitklapbare kinderen) in het debugpaneel.
+fn var_tree(ui: &mut egui::Ui, v: &debug::Var, depth: usize, open: &mut HashSet<String>, expand: &mut Vec<String>) {
+    let is_open = open.contains(&v.fullname);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0 + depth as f32 * 16.0);
+        if v.has_children {
+            let r = ui.add(egui::Label::new(RichText::new(if is_open { "▾" } else { "▸" }).color(TEXT_DIM)).sense(Sense::click()));
+            if r.clicked() {
+                if is_open {
+                    open.remove(&v.fullname);
+                } else {
+                    open.insert(v.fullname.clone());
+                    if v.children.len() < v.numchildren {
+                        expand.push(v.fullname.clone());
+                    }
+                }
+            }
+        } else {
+            ui.add_space(12.0);
+        }
+        ui.label(RichText::new(&v.name).monospace().color(VARIABLE));
+        ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+        let r = ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
+        if v.typ == "string" && v.value.len() > 60 {
+            r.on_hover_text(&v.value);
+        }
+        if !v.typ.is_empty() && v.typ != "object" {
+            ui.label(RichText::new(&v.typ).small().color(TEXT_DIM));
+        }
+    });
+    if is_open {
+        for c in &v.children {
+            var_tree(ui, c, depth + 1, open, expand);
+        }
+        if v.children.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(34.0 + depth as f32 * 16.0);
+                ui.spinner();
+            });
+        }
+    }
+}
+
+/// Golflijn (zoals in PhpStorm) van x0 tot x1 op hoogte y.
+fn paint_squiggle(p: &egui::Painter, x0: f32, x1: f32, y: f32, col: Color32) {
+    let step = 2.0;
+    let mut pts = Vec::new();
+    let mut x = x0;
+    let mut up = false;
+    while x <= x1 {
+        pts.push(pos2(x, if up { y - 1.5 } else { y + 0.5 }));
+        up = !up;
+        x += step;
+    }
+    if pts.len() >= 2 {
+        p.add(Shape::line(pts, Stroke::new(1.0, col)));
+    }
+}
+
+/// Haalt inline-markdown weg: `code`, _nadruk_, *nadruk* en escapes (\_). Underscores
+/// binnen woorden (zoals in `$mijn_var`) blijven staan.
+fn md_inline(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '\\' && i + 1 < c.len() && "_*`[]()#<>\\".contains(c[i + 1]) {
+            out.push(c[i + 1]);
+            i += 2;
+            continue;
+        }
+        if ch == '`' {
+            i += 1;
+            continue;
+        }
+        if ch == '_' || ch == '*' {
+            let prev = if i > 0 { c[i - 1].is_alphanumeric() } else { false };
+            let next = c.get(i + 1).map(|x| x.is_alphanumeric()).unwrap_or(false);
+            if !(prev && next) {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// Inhoud van de hover-tooltip: meldingen en (markdown-achtige) documentatie.
+fn hover_contents(ui: &mut egui::Ui, diags: &[&lsp::Diag], doc: Option<&str>) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for d in diags {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(sev_icon(d.severity)).color(sev_color(d.severity)));
+            ui.label(RichText::new(&d.message).color(Color32::WHITE));
+            if !d.source.is_empty() {
+                ui.label(RichText::new(&d.source).small().color(TEXT_DIM));
+            }
+        });
+    }
+    let Some(doc) = doc else { return };
+    if !diags.is_empty() {
+        ui.separator();
+    }
+    let mut total = 0;
+    for (i, part) in doc.split("```").enumerate() {
+        if total > 4000 {
+            ui.label(RichText::new("…").color(TEXT_DIM));
+            break;
+        }
+        total += part.len();
+        if i % 2 == 1 {
+            // codeblok: eerste regel is de taal
+            let code = part.split_once('\n').map(|x| x.1).unwrap_or(part).trim_end();
+            let code = code.strip_prefix("<?php").unwrap_or(code).trim();
+            if code.is_empty() {
+                continue;
+            }
+            egui::Frame::none()
+                .fill(EDITOR_BG)
+                .rounding(3.0)
+                .inner_margin(Margin::symmetric(6.0, 4.0))
+                .show(ui, |ui| {
+                    let s: String = code.lines().take(30).collect::<Vec<_>>().join("\n");
+                    ui.label(RichText::new(s).monospace().color(TEXT));
+                });
+        } else {
+            let txt = md_inline(
+                &part
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace("&nbsp;", " ")
+                    .replace("<br>", "\n"),
+            );
+            let txt = txt.trim();
+            if txt.is_empty() {
+                continue;
+            }
+            for para in txt.split("\n\n").take(20) {
+                let p = para.trim();
+                if p == "---" || p == "***" {
+                    ui.separator();
+                } else if !p.is_empty() {
+                    ui.label(RichText::new(p.trim_start_matches('#').trim()).color(TEXT));
+                }
+            }
+        }
+    }
 }
 
 fn reveal_in_explorer(p: &Path) {
@@ -741,7 +1164,25 @@ impl SuosStorm {
             last_shift_tap: -10.0,
             title: String::new(),
             structure_filter: String::new(),
+            lsp: lsp::Lsp::new(Self::repaint_fn(&cc.egui_ctx)),
+            lsp_notified: HashSet::new(),
+            comp_seq: 0,
+            comp_wanted: None,
+            lsp_comp: None,
+            hover: Hover::default(),
+            git: GitState::default(),
+            dbg: debug::Debugger::new(Self::repaint_fn(&cc.egui_ctx)),
+            dbg_eval: String::new(),
+            dbg_open: HashSet::new(),
+            dbg_run: None,
         };
+        app.lsp.enabled = app.persist.lsp_enabled;
+        app.lsp.overrides = app.persist.lsp_cmds.clone();
+        {
+            let (tx, rx) = channel();
+            app.git.head_tx = Some(tx);
+            app.git.head_rx = Some(rx);
+        }
 
         // Opdrachtregel: suosstorm.exe <map|bestand>…
         let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
@@ -801,6 +1242,12 @@ impl SuosStorm {
         self.persist.last_project = Some(root.clone());
         self.persist.show_project = true;
         self.reindex(ctx);
+        self.lsp.set_root(Some(root.clone()));
+        for t in &mut self.tabs {
+            t.lsp_path = None;
+        }
+        self.git = GitState { head_tx: self.git.head_tx.take(), head_rx: self.git.head_rx.take(), ..Default::default() };
+        self.git_refresh(ctx);
         self.set_status(format!("Project geopend: {}", root.display()), false);
     }
 
@@ -828,22 +1275,11 @@ impl SuosStorm {
                     if l.read_only {
                         self.set_status("Bestand is geen geldige UTF-8 — alleen-lezen geopend", true);
                     }
-                    self.tabs.push(Tab {
-                        uid,
-                        path: Some(path.to_path_buf()),
-                        lang: Lang::from_path(path),
-                        text: l.text,
-                        dirty: false,
-                        crlf: l.crlf,
-                        bom: l.bom,
-                        read_only: l.read_only,
-                        sel: (0, 0),
-                        pending_sel: None,
-                        scroll_line: None,
-                        hl: None,
-                        outline: None,
-                        rev: 1,
-                    });
+                    let mut t = Tab::new(uid, Some(path.to_path_buf()), l.text, Lang::from_path(path));
+                    t.crlf = l.crlf;
+                    t.bom = l.bom;
+                    t.read_only = l.read_only;
+                    self.tabs.push(t);
                     self.active = self.tabs.len() - 1;
                 }
                 Err(e) => {
@@ -867,22 +1303,7 @@ impl SuosStorm {
     fn new_untitled(&mut self) {
         let uid = self.next_uid;
         self.next_uid += 1;
-        self.tabs.push(Tab {
-            uid,
-            path: None,
-            text: String::new(),
-            lang: Lang::Plain,
-            dirty: false,
-            crlf: cfg!(windows),
-            bom: false,
-            read_only: false,
-            sel: (0, 0),
-            pending_sel: None,
-            scroll_line: None,
-            hl: None,
-            outline: None,
-            rev: 1,
-        });
+        self.tabs.push(Tab::new(uid, None, String::new(), Lang::Plain));
         self.active = self.tabs.len() - 1;
         self.focus_editor = true;
     }
@@ -932,6 +1353,9 @@ impl SuosStorm {
                 }
                 push_recent(&mut self.persist.recent_files, &path, 40);
                 self.set_status(format!("Opgeslagen: {}", path.display()), false);
+                self.lsp_sync(Some(idx));
+                self.lsp.did_save(&path);
+                self.git.refreshed = None; // status snel opnieuw ophalen
                 true
             }
             Err(e) => {
@@ -959,7 +1383,10 @@ impl SuosStorm {
             self.dialog = Some(Dialog::CloseTab { idx });
             return;
         }
-        self.tabs.remove(idx);
+        let t = self.tabs.remove(idx);
+        if let Some(p) = &t.lsp_path {
+            self.lsp.did_close(p);
+        }
         if self.active >= self.tabs.len() {
             self.active = self.tabs.len().saturating_sub(1);
         } else if idx < self.active {
@@ -1023,6 +1450,11 @@ impl SuosStorm {
                 self.index.clear();
                 self.tree_cache.clear();
                 self.persist.last_project = None;
+                self.lsp.set_root(None);
+                for t in &mut self.tabs {
+                    t.lsp_path = None;
+                }
+                self.git = GitState { head_tx: self.git.head_tx.take(), head_rx: self.git.head_rx.take(), ..Default::default() };
             }
             Action::Save => {
                 if !self.tabs.is_empty() {
@@ -1112,6 +1544,10 @@ impl SuosStorm {
             Action::ZoomReset => self.persist.font_size = 14.0,
             Action::RunFile => self.run_current(ctx),
             Action::StopRun => {
+                if self.dbg.session() {
+                    self.dbg.stop();
+                    self.set_status("Debugsessie gestopt", false);
+                }
                 if let Some(j) = &self.term.job {
                     j.kill();
                     self.term.lines.push(("Proces gestopt.".into(), TLine::Info));
@@ -1146,6 +1582,942 @@ impl SuosStorm {
             Action::Settings => self.dialog = Some(Dialog::Settings),
             Action::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
             Action::About => self.dialog = Some(Dialog::About),
+            Action::GotoDefinition => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    let c = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+                    self.goto_definition(c);
+                }
+            }
+            Action::QuickDoc => {
+                let Some(t) = self.tabs.get(self.active) else { return };
+                let Some(path) = t.path.clone() else { return };
+                let c = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+                let pos = lsp::to_lsp_pos(&t.text, c);
+                let uid = t.uid;
+                self.lsp_sync(Some(self.active));
+                self.hover.seq += 1;
+                if self.lsp.hover(&path, pos, uid, self.hover.seq) {
+                    self.hover.key = Some((uid, usize::MAX, c));
+                    self.hover.quick = true;
+                    self.hover.sent = true;
+                    self.hover.text = None;
+                    self.hover.since = ctx.input(|i| i.time) - 10.0;
+                } else {
+                    self.set_status("Geen taalserver actief voor dit bestand", true);
+                }
+            }
+            Action::NextProblem | Action::PrevProblem => self.jump_problem(ctx, a == Action::NextProblem),
+            Action::ToggleProblems => self.toggle_bottom(Bottom::Problems),
+            Action::RestartLsp => {
+                self.lsp.restart();
+                self.lsp_notified.clear();
+                for t in &mut self.tabs {
+                    t.lsp_path = None;
+                }
+                self.set_status("Taalservers worden opnieuw gestart", false);
+            }
+            Action::ToggleGit => self.toggle_bottom(Bottom::Git),
+            Action::GitCommit => {
+                self.persist.show_bottom = true;
+                self.bottom = Bottom::Git;
+                self.git.focus_msg = true;
+                self.git.refreshed = None;
+            }
+            Action::GitPush => self.git_push(ctx),
+            Action::GitPull => {
+                if self.save_all() {
+                    self.git_op(ctx, "Pull", vec![vec!["pull".into()]], None, true);
+                }
+            }
+            Action::GitRefresh => {
+                self.git_refresh(ctx);
+                self.reload_clean_tabs();
+            }
+            Action::GitNewBranch => {
+                if self.git.root.is_some() {
+                    self.dialog = Some(Dialog::NewBranch { name: String::new(), focus: true });
+                } else {
+                    self.set_status("Geen git-repository", true);
+                }
+            }
+            Action::DebugFile
+            | Action::DebugListen
+            | Action::DebugResume
+            | Action::DebugStepOver
+            | Action::DebugStepInto
+            | Action::DebugStepOut
+            | Action::DebugStop
+            | Action::ToggleBreakpoint
+            | Action::ToggleDebug => self.debug_action(ctx, a),
+            Action::GitInit => {
+                if let Some(r) = self.root.clone() {
+                    let (tx, rx) = channel();
+                    let rp = Self::repaint_fn(ctx);
+                    std::thread::spawn(move || {
+                        let _ = tx.send(git::run(&r, &["init"], None));
+                        rp();
+                    });
+                    self.git.busy = Some(("Init".into(), rx, false));
+                    self.git.checked_root = false;
+                } else {
+                    self.set_status("Open eerst een projectmap", true);
+                }
+            }
+        }
+    }
+
+    // ─────────── Debugger (Xdebug) ───────────
+
+    fn debug_action(&mut self, ctx: &egui::Context, a: Action) {
+        match a {
+            Action::DebugFile => self.debug_file(ctx),
+            Action::DebugListen => {
+                if self.dbg.listening() {
+                    self.dbg.stop_listening();
+                    self.set_status("Luisteren naar debugverbindingen uitgeschakeld", false);
+                } else {
+                    self.sync_debug_settings();
+                    match self.dbg.listen() {
+                        Ok(()) => self.set_status(format!("Luistert naar Xdebug op poort {}", self.dbg.port), false),
+                        Err(e) => self.set_status(format!("Debugger: {e}"), true),
+                    }
+                }
+            }
+            Action::DebugResume => self.dbg.resume(),
+            Action::DebugStepOver => self.dbg.step_over(),
+            Action::DebugStepInto => self.dbg.step_into(),
+            Action::DebugStepOut => self.dbg.step_out(),
+            Action::DebugStop => {
+                self.dbg.stop();
+                if let Some(j) = &self.term.job {
+                    if self.dbg_run.is_some() {
+                        j.kill();
+                    }
+                }
+            }
+            Action::ToggleBreakpoint => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    if let Some(p) = t.path.clone() {
+                        let c = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+                        let line = edit::line_col(&t.text, c).0 + 1;
+                        self.toggle_breakpoint(&p, line);
+                    }
+                }
+            }
+            Action::ToggleDebug => self.toggle_bottom(Bottom::Debug),
+            _ => {}
+        }
+    }
+
+    fn sync_debug_settings(&mut self) {
+        if !self.dbg.listening() {
+            self.dbg.port = self.persist.debug_port;
+            self.dbg.allow_remote = self.persist.debug_remote;
+        }
+        self.dbg.maps = self.persist.debug_maps.clone();
+        self.dbg.stop_at_first_line = self.persist.debug_first_line;
+    }
+
+    fn toggle_breakpoint(&mut self, path: &Path, line: usize) {
+        let k = git::path_key(path);
+        if let Some(i) = self.persist.breakpoints.iter().position(|(p, l)| *l == line && git::path_key(p) == k) {
+            self.persist.breakpoints.remove(i);
+            self.dbg.remove_breakpoint(path, line);
+        } else {
+            self.persist.breakpoints.push((path.to_path_buf(), line));
+            self.dbg.set_breakpoint(path, line);
+        }
+    }
+
+    fn debug_file(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else {
+            self.set_status("Geen bestand om te debuggen", true);
+            return;
+        };
+        let Some(path) = t.path.clone() else { return };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if !matches!(ext.as_str(), "php" | "phtml" | "inc") {
+            self.set_status("Debuggen werkt (nog) alleen voor PHP-bestanden met Xdebug", true);
+            return;
+        }
+        if lsp::find_program("php").is_none() {
+            self.set_status("PHP niet gevonden in PATH — installeer PHP met de Xdebug-extensie", true);
+            return;
+        }
+        if self.tabs[self.active].dirty && !self.save_tab(self.active, false) {
+            return;
+        }
+        self.sync_debug_settings();
+        if let Err(e) = self.dbg.listen() {
+            self.set_status(format!("Debugger: {e}"), true);
+            return;
+        }
+        if let Some(j) = &self.term.job {
+            j.kill();
+            self.term.job = None;
+        }
+        if let Some(parent) = path.parent() {
+            self.term.cwd = parent.to_path_buf();
+        }
+        self.dbg.connected_once = false;
+        self.dbg_run = Some(Instant::now());
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Debug;
+        let cmd = debug::php_debug_command("php", &path, self.dbg.port);
+        self.term_run(cmd, ctx);
+    }
+
+    fn handle_debug(&mut self, ctx: &egui::Context) {
+        self.sync_debug_settings();
+        let bps = self.persist.breakpoints.clone();
+        for ev in self.dbg.poll(&bps) {
+            match ev {
+                debug::Event::Notice(t, e) => self.set_status(t, e),
+                debug::Event::Output(s) => {
+                    for l in s.lines() {
+                        self.term.lines.push((l.to_string(), TLine::Out));
+                    }
+                }
+                debug::Event::Paused => {
+                    if let debug::State::Break(p, l) = self.dbg.state.clone() {
+                        self.dbg_open.clear();
+                        self.show_debug_line(&p, l);
+                        self.persist.show_bottom = true;
+                        self.bottom = Bottom::Debug;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+                debug::Event::Ended => {
+                    self.set_status("Debugsessie beëindigd", false);
+                }
+            }
+        }
+        // Script gestart om te debuggen, maar Xdebug heeft nooit verbinding gemaakt?
+        if let Some(t) = self.dbg_run {
+            if self.dbg.connected_once {
+                if self.term.job.is_none() && !self.dbg.session() {
+                    self.dbg_run = None;
+                }
+            } else if self.term.job.is_none() && t.elapsed() > Duration::from_millis(300) {
+                self.dbg_run = None;
+                self.set_status(
+                    "Xdebug maakte geen verbinding. Staat de Xdebug-extensie aan? Controleer met 'php -v' (zie het Debug-paneel).",
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Opent het bestand en springt naar de regel waar de debugger staat.
+    fn show_debug_line(&mut self, path: &Path, line1: usize) {
+        if !path.is_file() {
+            self.set_status(format!("Bestand niet gevonden: {} — stel een padkoppeling in (Instellingen → Debugger)", path.display()), true);
+            return;
+        }
+        self.open_file(path, Some((line1.saturating_sub(1), 0)));
+    }
+
+    fn debug_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut act: Option<Action> = None;
+        // ── werkbalk
+        egui::Frame::none().inner_margin(Margin::symmetric(6.0, 3.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (txt, col) = match &self.dbg.state {
+                    debug::State::Off => ("Uit".to_string(), TEXT_DIM),
+                    debug::State::Listening => (format!("Luistert op poort {}", self.dbg.port), INFO),
+                    debug::State::Running => ("Script draait…".to_string(), OK),
+                    debug::State::Break(p, l) => (
+                        format!("Gepauzeerd: {}:{l}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        WARN,
+                    ),
+                };
+                ui.label(RichText::new("●").color(col));
+                ui.label(RichText::new(txt).color(TEXT));
+                ui.add_space(12.0);
+                let paused = self.dbg.paused();
+                let b = |ui: &mut egui::Ui, on: bool, label: &str, tip: &str| ui.add_enabled(on, egui::Button::new(label).small()).on_hover_text(tip).clicked();
+                if b(ui, paused, "▶ Hervatten", "F9") {
+                    act = Some(Action::DebugResume);
+                }
+                if b(ui, paused, "Stap over", "F8") {
+                    act = Some(Action::DebugStepOver);
+                }
+                if b(ui, paused, "Stap in", "F7") {
+                    act = Some(Action::DebugStepInto);
+                }
+                if b(ui, paused, "Stap uit", "Shift+F8") {
+                    act = Some(Action::DebugStepOut);
+                }
+                if b(ui, self.dbg.session(), "■ Stop", "Ctrl+F2") {
+                    act = Some(Action::DebugStop);
+                }
+                ui.separator();
+                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP-bestand met Xdebug uitvoeren") {
+                    act = Some(Action::DebugFile);
+                }
+                let listen_lbl = if self.dbg.listening() { "Stop met luisteren" } else { "Luisteren" };
+                if b(ui, true, listen_lbl, "Wacht op verbindingen van Xdebug (bijv. vanuit de browser of Docker)") {
+                    act = Some(Action::DebugListen);
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let n = self.persist.breakpoints.len();
+                    if n > 0 && ui.small_button(format!("Breakpoints wissen ({n})")).clicked() {
+                        for (p, l) in std::mem::take(&mut self.persist.breakpoints) {
+                            self.dbg.remove_breakpoint(&p, l);
+                        }
+                    }
+                });
+            });
+        });
+        ui.separator();
+        if !self.dbg.session() {
+            egui::ScrollArea::vertical().id_source("dbg_help").show(ui, |ui| {
+                ui.add_space(4.0);
+                let dim = |s: &str| RichText::new(s.to_string()).color(TEXT_DIM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(dim("Zet breakpoints door in de kantlijn te klikken (of Ctrl+F8). Start daarna met 'Bestand debuggen' (Shift+F9) of klik 'Luisteren' en open je pagina in de browser."));
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Xdebug instellen (php.ini):").color(TEXT));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "zend_extension=xdebug\nxdebug.mode=debug\nxdebug.client_port={}\nxdebug.start_with_request=trigger",
+                            self.persist.debug_port
+                        ))
+                        .monospace()
+                        .color(STRING),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(dim("In de browser: voeg ?XDEBUG_TRIGGER=1 aan de URL toe of gebruik een Xdebug-helperextensie. Bij Docker: xdebug.client_host=host.docker.internal, zet 'Verbindingen van buitenaf' aan en stel een padkoppeling in (Instellingen → Debugger)."));
+                });
+                if !self.dbg.output.is_empty() {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    for o in &self.dbg.output {
+                        ui.label(RichText::new(o).monospace().color(TEXT));
+                    }
+                }
+            });
+        } else {
+            let avail = ui.available_size();
+            let mut frame_sel: Option<usize> = None;
+            let mut goto: Option<(PathBuf, usize)> = None;
+            let mut expand: Vec<String> = Vec::new();
+            ui.horizontal_top(|ui| {
+                // ── frames
+                let fw = (avail.x * 0.28).clamp(200.0, 420.0);
+                ui.allocate_ui_with_layout(vec2(fw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(fw);
+                    ui.label(RichText::new("  Frames").small().color(TEXT_DIM));
+                    egui::ScrollArea::vertical().id_source("dbg_frames").auto_shrink([false, false]).show(ui, |ui| {
+                        for f in &self.dbg.stack {
+                            let sel = f.level == self.dbg.frame;
+                            let name = f.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let txt = RichText::new(format!("{}  {name}:{}", f.func, f.line)).color(if sel { Color32::WHITE } else { TEXT });
+                            let r = ui.selectable_label(sel, txt).on_hover_text(f.file.display().to_string());
+                            if r.clicked() {
+                                frame_sel = Some(f.level);
+                                goto = Some((f.file.clone(), f.line));
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                // ── variabelen
+                let vw = (avail.x - fw) * 0.55;
+                ui.allocate_ui_with_layout(vec2(vw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(vw);
+                    ui.label(RichText::new("  Variabelen").small().color(TEXT_DIM));
+                    egui::ScrollArea::both().id_source("dbg_vars").auto_shrink([false, false]).show(ui, |ui| {
+                        if self.dbg.vars.is_empty() && self.dbg.paused() {
+                            ui.label(RichText::new("  (geen variabelen)").color(TEXT_DIM));
+                        }
+                        let vars = self.dbg.vars.clone();
+                        for v in &vars {
+                            var_tree(ui, v, 0, &mut self.dbg_open, &mut expand);
+                        }
+                    });
+                });
+                ui.separator();
+                // ── evalueren + uitvoer
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Evalueren").small().color(TEXT_DIM));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.dbg_eval)
+                            .hint_text("expressie, bijv. $user->naam")
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let e = self.dbg_eval.clone();
+                        self.dbg.eval(&e);
+                        r.request_focus();
+                    }
+                    egui::ScrollArea::vertical().id_source("dbg_eval").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                        for (e, res) in &self.dbg.evals {
+                            ui.label(RichText::new(format!("» {e}")).monospace().color(TEXT_DIM));
+                            match res {
+                                Ok(v) => {
+                                    ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
+                                }
+                                Err(m) => {
+                                    ui.label(RichText::new(m).monospace().color(ERR));
+                                }
+                            }
+                        }
+                        if !self.dbg.output.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Uitvoer").small().color(TEXT_DIM));
+                            ui.label(RichText::new(self.dbg.output.concat()).monospace().color(TEXT));
+                        }
+                    });
+                });
+            });
+            if let Some(l) = frame_sel {
+                self.dbg.select_frame(l);
+                self.dbg_open.clear();
+            }
+            if let Some((p, l)) = goto {
+                self.show_debug_line(&p, l);
+            }
+            for f in expand {
+                self.dbg.expand(&f);
+            }
+        }
+        if let Some(a) = act {
+            self.debug_action(&ctx, a);
+        }
+    }
+
+    fn toggle_bottom(&mut self, b: Bottom) {
+        if self.persist.show_bottom && self.bottom == b {
+            self.persist.show_bottom = false;
+            self.focus_editor = true;
+        } else {
+            self.persist.show_bottom = true;
+            self.bottom = b;
+        }
+    }
+
+    // ─────────── Taalservers ───────────
+
+    /// Houdt de documenten bij de taalservers synchroon. `now` = tab die direct
+    /// (zonder vertraging) gesynchroniseerd moet worden.
+    fn lsp_sync(&mut self, now: Option<usize>) {
+        if !self.lsp.enabled {
+            return;
+        }
+        let mut notices = Vec::new();
+        for i in 0..self.tabs.len() {
+            let t = &mut self.tabs[i];
+            if t.text.len() > 8_000_000 {
+                continue;
+            }
+            if t.lsp_path != t.path {
+                if let Some(old) = t.lsp_path.take() {
+                    self.lsp.did_close(&old);
+                }
+                if let Some(p) = t.path.clone() {
+                    self.lsp.did_open(&p, &t.text);
+                    t.lsp_path = Some(p.clone());
+                    t.lsp_rev = t.rev;
+                    t.lsp_sent = Instant::now();
+                    if let Some((key, _)) = lsp::server_for(&p) {
+                        if let lsp::State::Failed(e) = self.lsp.state(key) {
+                            if self.lsp_notified.insert(key) {
+                                notices.push((key, e));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(p) = &t.path {
+                if t.rev != t.lsp_rev && (now == Some(i) || t.lsp_sent.elapsed() > Duration::from_millis(150)) {
+                    self.lsp.did_change(p, &t.text);
+                    t.lsp_rev = t.rev;
+                    t.lsp_sent = Instant::now();
+                }
+            }
+        }
+        for (key, e) in notices {
+            let s = lsp::spec(key).unwrap();
+            let hint = if s.install.is_empty() {
+                String::new()
+            } else {
+                format!(" — installeren: {}", s.install)
+            };
+            self.set_status(format!("Taalserver {}: {e}{hint} (Instellingen → Taalservers)", s.name), true);
+        }
+    }
+
+    fn lsp_pending_sync(&self) -> bool {
+        self.tabs.iter().any(|t| t.path.is_some() && t.lsp_path.is_some() && t.rev != t.lsp_rev)
+    }
+
+    fn handle_lsp(&mut self, ctx: &egui::Context) {
+        for r in self.lsp.poll() {
+            match r {
+                lsp::Reply::Completion { uid, seq, items } => {
+                    if self.comp_wanted != Some((uid, seq)) {
+                        continue;
+                    }
+                    let Some(idx) = self.tabs.iter().position(|t| t.uid == uid) else { continue };
+                    let text = &self.tabs[idx].text;
+                    let mut memo: HashMap<(usize, usize), usize> = HashMap::new();
+                    let mut conv = |p: (usize, usize)| *memo.entry(p).or_insert_with(|| lsp::from_lsp_pos(text, p.0, p.1));
+                    let items: Vec<CompItem> = items
+                        .into_iter()
+                        .take(2000)
+                        .map(|c| CompItem {
+                            badge: lsp::kind_badge(c.kind),
+                            start: c.range.map(|r| conv(r.0)),
+                            end: c.range.map(|r| conv(r.1)),
+                            extra: c.extra.iter().map(|e| (conv(e.start), conv(e.end), e.text.clone())).collect(),
+                            label: c.label,
+                            detail: c.detail,
+                            insert: c.insert,
+                            snippet: c.snippet,
+                            filter: c.filter,
+                            sort: c.sort,
+                        })
+                        .collect();
+                    self.lsp_comp = Some(LspComp { uid, items });
+                    if self.active == idx {
+                        self.rebuild_completion(ctx, true);
+                    }
+                }
+                lsp::Reply::Hover { uid, seq, text } => {
+                    if self.hover.seq == seq && self.hover.key.map(|k| k.0) == Some(uid) {
+                        self.hover.text = Some(text);
+                    }
+                }
+                lsp::Reply::Definition { uid, locs } => {
+                    if self.tabs.get(self.active).map(|t| t.uid) != Some(uid) {
+                        continue;
+                    }
+                    match locs.first() {
+                        Some(l) => {
+                            if locs.len() > 1 {
+                                self.set_status(format!("{} definities gevonden; de eerste is geopend", locs.len()), false);
+                            }
+                            let l = l.clone();
+                            self.goto_lsp(&l.path, l.line, l.col);
+                        }
+                        None => self.set_status("Geen definitie gevonden", false),
+                    }
+                }
+                lsp::Reply::Notice { text, error } => self.set_status(text, error),
+                lsp::Reply::Diagnostics => {}
+            }
+        }
+    }
+
+    /// Opent een bestand op een LSP-positie (regel, UTF-16-kolom).
+    fn goto_lsp(&mut self, path: &Path, line: usize, col16: usize) {
+        self.open_file(path, None);
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            if t.path.as_deref().map(git::path_key) == Some(git::path_key(path)) {
+                let ci = lsp::from_lsp_pos(&t.text, line, col16);
+                t.pending_sel = Some((ci, ci));
+                t.scroll_line = Some(line);
+                self.focus_editor = true;
+            }
+        }
+    }
+
+    fn goto_definition(&mut self, ci: usize) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(path) = t.path.clone() else { return };
+        let pos = lsp::to_lsp_pos(&t.text, ci);
+        let uid = t.uid;
+        self.lsp_sync(Some(self.active));
+        if !self.lsp.definition(&path, pos, uid) {
+            // Zonder taalserver: zoek het symbool in de bestandsstructuur
+            let t = &self.tabs[self.active];
+            let (s, w) = {
+                let b = edit::byte_at(&t.text, ci);
+                let st = t.text[..b]
+                    .char_indices()
+                    .rev()
+                    .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+                    .last()
+                    .map(|(i, _)| i)
+                    .unwrap_or(b);
+                let en = t.text[b..]
+                    .char_indices()
+                    .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+                    .map(|(i, _)| b + i)
+                    .unwrap_or(t.text.len());
+                (st, t.text[st..en].to_string())
+            };
+            let _ = s;
+            if w.is_empty() {
+                return;
+            }
+            let syms = structure::outline(&t.text, t.lang);
+            if let Some(sym) = syms.iter().find(|x| x.name == w) {
+                let line = sym.line;
+                let t = &mut self.tabs[self.active];
+                let ci = edit::char_of_line_col(&t.text, line, 0);
+                t.pending_sel = Some((ci, ci));
+                t.scroll_line = Some(line);
+                self.focus_editor = true;
+            } else {
+                self.set_status("Geen taalserver actief; definitie niet gevonden in dit bestand", false);
+            }
+        }
+    }
+
+    /// Alle diagnostiek voor tab `idx` (taalserver + ingebouwde controle).
+    fn tab_diags(&self, idx: usize) -> Vec<lsp::Diag> {
+        let Some(t) = self.tabs.get(idx) else { return Vec::new() };
+        let mut v: Vec<lsp::Diag> = Vec::new();
+        if let Some(p) = &t.path {
+            v.extend(self.lsp.diags_for(p).iter().cloned());
+        }
+        if let Some((_, m)) = &t.markup {
+            v.extend(m.iter().cloned());
+        }
+        v.sort_by_key(|d| (d.line, d.col));
+        v
+    }
+
+    fn update_markup(&mut self, idx: usize) {
+        let enabled = self.persist.markup_check;
+        let Some(t) = self.tabs.get_mut(idx) else { return };
+        let Some(p) = &t.path else {
+            t.markup = None;
+            return;
+        };
+        if !enabled {
+            t.markup = None;
+            return;
+        }
+        // Als LemMinX draait, levert die de XML-controle.
+        let xml_by_server = lsp::server_for(p).map(|x| x.0) == Some("xml") && self.lsp.has_doc(p);
+        if xml_by_server {
+            t.markup = None;
+            return;
+        }
+        if t.markup.as_ref().map(|m| m.0) != Some(t.rev) {
+            let d = markup::check(p, &t.text);
+            t.markup = Some((t.rev, d));
+        }
+    }
+
+    fn jump_problem(&mut self, ctx: &egui::Context, forward: bool) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let diags = self.tab_diags(self.active);
+        if diags.is_empty() {
+            self.set_status("Geen problemen in dit bestand", false);
+            return;
+        }
+        let t = &self.tabs[self.active];
+        let cur = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+        let here = lsp::to_lsp_pos(&t.text, cur);
+        let d = if forward {
+            diags.iter().find(|d| (d.line, d.col) > here).or(diags.first())
+        } else {
+            diags.iter().rev().find(|d| (d.line, d.col) < here).or(diags.last())
+        };
+        if let Some(d) = d.cloned() {
+            let t = &mut self.tabs[self.active];
+            let ci = lsp::from_lsp_pos(&t.text, d.line, d.col);
+            t.pending_sel = Some((ci, ci));
+            t.scroll_line = Some(d.line);
+            self.focus_editor = true;
+            self.set_status(format!("{} {}", sev_icon(d.severity), d.message), d.severity == 1);
+        }
+    }
+
+    // ─────────── Git ───────────
+
+    fn git_refresh(&mut self, ctx: &egui::Context) {
+        if self.git.status_rx.is_some() {
+            return;
+        }
+        let Some(root) = self.root.clone() else { return };
+        let known = if self.git.checked_root { Some(self.git.root.clone()) } else { None };
+        let (tx, rx) = channel();
+        let rp = Self::repaint_fn(ctx);
+        std::thread::spawn(move || {
+            let repo = match known {
+                Some(r) => r,
+                None => git::repo_root(&root),
+            };
+            let res = match &repo {
+                Some(r) => git::status(r),
+                None => Err(String::new()),
+            };
+            let _ = tx.send((repo, res));
+            rp();
+        });
+        self.git.status_rx = Some(rx);
+        self.git.refreshed = Some(Instant::now());
+    }
+
+    fn poll_git(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.git.status_rx {
+            if let Ok((repo, res)) = rx.try_recv() {
+                self.git.status_rx = None;
+                self.git.checked_root = true;
+                let repo_changed = self.git.root != repo;
+                self.git.root = repo.clone();
+                match (repo, res) {
+                    (Some(r), Ok(st)) => {
+                        self.git.by_path = st
+                            .files
+                            .iter()
+                            .map(|f| (git::path_key(&r.join(&f.path)), f.change))
+                            .collect();
+                        if st.oid != self.git.status.oid || repo_changed {
+                            self.git.branches = git::branches(&r);
+                        }
+                        self.git.status = st;
+                    }
+                    (Some(_), Err(e)) => {
+                        if !e.is_empty() {
+                            self.git.log.push((e, true));
+                        }
+                    }
+                    (None, _) => {
+                        self.git.status = git::Status::default();
+                        self.git.by_path.clear();
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.git.diff_rx {
+            if let Ok(d) = rx.try_recv() {
+                self.git.diff = Some(d);
+                self.git.diff_rx = None;
+            }
+        }
+        if let Some(rx) = &self.git.head_rx {
+            while let Ok((key, oid, content)) = rx.try_recv() {
+                self.git.head_req.remove(&key);
+                self.git.head.insert(key, (oid, content));
+            }
+        }
+        let mut finished = None;
+        if let Some((label, rx, reload)) = &self.git.busy {
+            if let Ok(res) = rx.try_recv() {
+                finished = Some((label.clone(), res, *reload));
+            }
+        }
+        if let Some((label, res, reload)) = finished {
+            self.git.busy = None;
+            match res {
+                Ok(out) => {
+                    let out = out.trim();
+                    self.git.log.push((format!("{label}: gelukt{}", if out.is_empty() { String::new() } else { format!("\n{out}") }), false));
+                    self.set_status(format!("Git {label}: gelukt"), false);
+                    if label == "Commit" || label == "Commit en push" {
+                        self.git.message.clear();
+                    }
+                }
+                Err(e) => {
+                    self.git.log.push((format!("{label}: mislukt\n{e}"), true));
+                    let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                    self.set_status(format!("Git {label} mislukt: {first}"), true);
+                }
+            }
+            if self.git.log.len() > 200 {
+                self.git.log.drain(0..50);
+            }
+            if reload {
+                self.reload_clean_tabs();
+                self.tree_cache.clear();
+            }
+            self.git.checked_root = label != "Init" && self.git.checked_root;
+            self.git.diff = None;
+            self.git_refresh(ctx);
+        }
+        // Automatisch vernieuwen
+        let stale = self.git.refreshed.map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true);
+        if stale && self.root.is_some() && self.git.busy.is_none() {
+            self.git_refresh(ctx);
+        }
+    }
+
+    /// Voert git-opdrachten na elkaar uit op de achtergrond.
+    fn git_op(&mut self, ctx: &egui::Context, label: &str, cmds: Vec<Vec<String>>, input: Option<String>, reload: bool) {
+        if self.git.busy.is_some() {
+            self.set_status("Er loopt al een git-opdracht", true);
+            return;
+        }
+        let Some(root) = self.git.root.clone() else {
+            self.set_status("Geen git-repository", true);
+            return;
+        };
+        let (tx, rx) = channel();
+        let rp = Self::repaint_fn(ctx);
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            for (i, c) in cmds.iter().enumerate() {
+                let args: Vec<&str> = c.iter().map(|s| s.as_str()).collect();
+                let inp = if i == cmds.len() - 1 { input.as_deref() } else { None };
+                match git::run(&root, &args, inp) {
+                    Ok(s) => out.push_str(&s),
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("git {}\n{e}", c.join(" "))));
+                        rp();
+                        return;
+                    }
+                }
+            }
+            let _ = tx.send(Ok(out));
+            rp();
+        });
+        self.git.log.push((format!("{label}…"), false));
+        self.git.busy = Some((label.to_string(), rx, reload));
+    }
+
+    fn push_cmd(&self) -> Vec<String> {
+        if self.git.status.upstream.is_some() {
+            vec!["push".into()]
+        } else {
+            vec!["push".into(), "-u".into(), "origin".into(), "HEAD".into()]
+        }
+    }
+
+    fn git_push(&mut self, ctx: &egui::Context) {
+        let c = self.push_cmd();
+        self.git_op(ctx, "Push", vec![c], None, false);
+    }
+
+    fn git_commit(&mut self, ctx: &egui::Context, push: bool) {
+        if !self.save_all() {
+            return;
+        }
+        let msg = self.git.message.trim().to_string();
+        if msg.is_empty() {
+            self.set_status("Vul eerst een commitbericht in", true);
+            self.git.focus_msg = true;
+            return;
+        }
+        let files: Vec<&git::FileStatus> =
+            self.git.status.files.iter().filter(|f| !self.git.unchecked.contains(&f.path)).collect();
+        if files.is_empty() {
+            self.set_status("Geen bestanden geselecteerd om te committen", true);
+            return;
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for f in &files {
+            paths.push(f.path.clone());
+            if let Some(o) = &f.orig {
+                paths.push(o.clone());
+            }
+        }
+        let mut add = vec!["add".to_string(), "-A".into(), "--".into()];
+        add.extend(paths.iter().cloned());
+        let mut commit = vec!["commit".to_string(), "-F".into(), "-".into(), "--".into()];
+        commit.extend(paths.iter().cloned());
+        let mut cmds = vec![add, commit];
+        let label = if push {
+            cmds.push(self.push_cmd());
+            "Commit en push"
+        } else {
+            "Commit"
+        };
+        // Bij push zit de stdin op de laatste opdracht; zet het bericht dan via -m.
+        let input = if push {
+            cmds[1] = vec!["commit".into(), "-m".into(), msg.clone(), "--".into()];
+            cmds[1].extend(paths.iter().cloned());
+            None
+        } else {
+            Some(msg)
+        };
+        self.git_op(ctx, label, cmds, input, false);
+    }
+
+    fn git_show_diff(&mut self, ctx: &egui::Context, f: &git::FileStatus) {
+        let Some(root) = self.git.root.clone() else { return };
+        let f = f.clone();
+        self.git.sel = Some(f.path.clone());
+        let (tx, rx) = channel();
+        let rp = Self::repaint_fn(ctx);
+        std::thread::spawn(move || {
+            let d = if f.change == git::Change::Untracked {
+                match std::fs::read(root.join(&f.path)) {
+                    Ok(b) if !project::is_binary(&b) => String::from_utf8_lossy(&b)
+                        .replace("\r\n", "\n")
+                        .lines()
+                        .map(|l| format!("+{l}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    Ok(_) => "(binair bestand)".into(),
+                    Err(e) => e.to_string(),
+                }
+            } else {
+                match git::run(&root, &["diff", "HEAD", "--no-color", "--", &f.path], None) {
+                    Ok(s) if s.trim().is_empty() => match git::run(&root, &["diff", "--cached", "--no-color", "--", &f.path], None) {
+                        Ok(s) => s,
+                        Err(e) => e,
+                    },
+                    Ok(s) => s,
+                    Err(e) => e,
+                }
+            };
+            let _ = tx.send((f.path.clone(), d));
+            rp();
+        });
+        self.git.diff_rx = Some(rx);
+    }
+
+    /// Kantlijnmarkeringen voor tab `idx` bijwerken (inhoud uit HEAD wordt op de achtergrond geladen).
+    fn update_git_marks(&mut self, ctx: &egui::Context, idx: usize) {
+        let rp = Self::repaint_fn(ctx);
+        let Some(root) = self.git.root.clone() else {
+            if let Some(t) = self.tabs.get_mut(idx) {
+                t.gitmarks = None;
+            }
+            return;
+        };
+        let oid = self.git.status.oid.clone();
+        let Some(t) = self.tabs.get_mut(idx) else { return };
+        let Some(path) = t.path.clone() else { return };
+        let key = git::path_key(&path);
+        let change = self.git.by_path.get(&key).copied();
+        if matches!(change, Some(git::Change::Untracked) | Some(git::Change::Added)) {
+            t.gitmarks = None;
+            return;
+        }
+        match self.git.head.get(&key) {
+            Some((o, content)) if *o == oid => {
+                let mk = hash_of(&(t.rev, &oid));
+                if t.gitmarks.as_ref().map(|g| g.0) != Some(mk) {
+                    let marks = match content {
+                        Some(c) if t.text.len() < 3_000_000 => git::line_marks(c, &t.text),
+                        _ => Vec::new(),
+                    };
+                    t.gitmarks = Some((mk, marks));
+                }
+            }
+            _ => {
+                if self.git.head_req.insert(key.clone()) {
+                    if let (Some(tx), Some(rel)) = (self.git.head_tx.clone(), git::rel_path(&root, &path)) {
+                        std::thread::spawn(move || {
+                            let c = git::head_content(&root, &rel);
+                            let _ = tx.send((key, oid, c));
+                            rp();
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -1337,24 +2709,116 @@ impl SuosStorm {
             self.completion = None;
             return;
         }
-        let tab = &self.tabs[self.active];
+        let idx = self.active;
+        let tab = &self.tabs[idx];
+        let uid = tab.uid;
         let cursor = get_sel(ctx, tab.editor_id()).map(|s| s.1).unwrap_or(tab.sel.1);
-        let (start, prefix) = edit::word_prefix(&tab.text, cursor);
+        let (_, prefix) = edit::word_prefix(&tab.text, cursor);
         let n = prefix.chars().count();
-        let auto_ok = n >= 3 || (prefix.starts_with('$') && n >= 2);
-        if prefix.is_empty() || (!force && self.completion.is_none() && !auto_ok) {
+        let lsp_path = tab.path.clone().filter(|p| self.lsp.has_doc(p));
+        // Triggerteken van de taalserver direct voor de cursor (bijv. "->", "::", ".", "<")
+        let prev: Option<char> = if cursor > 0 {
+            let b = edit::byte_at(&tab.text, cursor);
+            tab.text[..b].chars().next_back()
+        } else {
+            None
+        };
+        let trigger = match (&lsp_path, prev) {
+            (Some(p), Some(c)) if n == 0 => {
+                let key = lsp::server_for(p).map(|x| x.0).unwrap_or("");
+                self.lsp.triggers(key).iter().any(|t| t.ends_with(c)).then_some(c)
+            }
+            _ => None,
+        };
+        let auto_ok = n >= 3 || (prefix.starts_with('$') && n >= 2) || (lsp_path.is_some() && n >= 1);
+        let open = self.completion.is_some() || self.comp_wanted.is_some();
+        if (n == 0 && trigger.is_none() && !(force && lsp_path.is_some()))
+            || (!force && !open && !auto_ok && trigger.is_none())
+        {
             self.completion = None;
+            self.comp_wanted = None;
             return;
         }
-        let items = edit::completions(&tab.text, &prefix, tab.lang.keywords(), 50);
+        if let Some(p) = lsp_path {
+            self.lsp_sync(Some(idx));
+            let tab = &self.tabs[idx];
+            let pos = lsp::to_lsp_pos(&tab.text, cursor);
+            self.comp_seq += 1;
+            if self.lsp.completion(&p, pos, uid, self.comp_seq, trigger) {
+                self.comp_wanted = Some((uid, self.comp_seq));
+            }
+            if trigger.is_some() {
+                // nieuwe context (bijv. na "->"): oude resultaten zijn niet meer bruikbaar
+                self.lsp_comp = None;
+            }
+        }
+        self.rebuild_completion(ctx, force);
+    }
+
+    /// Stelt de lijst samen uit het laatste taalserver-resultaat en woorden uit het document.
+    fn rebuild_completion(&mut self, ctx: &egui::Context, force: bool) {
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        let cursor = get_sel(ctx, tab.editor_id()).map(|s| s.1).unwrap_or(tab.sel.1);
+        let (wstart, prefix) = edit::word_prefix(&tab.text, cursor);
+        let mut items: Vec<CompItem> = Vec::new();
+        if let Some(lc) = self.lsp_comp.as_ref().filter(|l| l.uid == tab.uid) {
+            let chars_before = |s: usize| -> String {
+                if s > cursor || cursor - s > 200 {
+                    return String::new();
+                }
+                let (a, b) = (edit::byte_at(&tab.text, s), edit::byte_at(&tab.text, cursor));
+                tab.text[a..b].to_string()
+            };
+            let mut scored: Vec<(u8, &CompItem)> = Vec::new();
+            for it in &lc.items {
+                let typed = match it.start {
+                    Some(s) if s <= cursor => chars_before(s),
+                    _ => prefix.clone(),
+                };
+                if typed.contains('\n') {
+                    continue;
+                }
+                let score = if typed.is_empty() {
+                    Some(1)
+                } else {
+                    let f = it.filter.to_lowercase();
+                    let t = typed.to_lowercase();
+                    if it.filter.starts_with(&typed) {
+                        Some(0)
+                    } else if f.starts_with(&t) {
+                        Some(1)
+                    } else if project::fuzzy_score(&t, &f).is_some() {
+                        Some(2)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(s) = score {
+                    scored.push((s, it));
+                }
+            }
+            scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.sort.cmp(&b.1.sort)));
+            items.extend(scored.into_iter().take(150).map(|x| x.1.clone()));
+        }
+        if !prefix.is_empty() {
+            for w in edit::completions(&tab.text, &prefix, tab.lang.keywords(), 50) {
+                if !items.iter().any(|i| i.label == w || i.insert == w) {
+                    items.push(CompItem::word(w));
+                }
+            }
+        }
+        // Eén suggestie die precies gelijk is aan wat er al staat, heeft geen zin.
+        if items.len() == 1 && items[0].insert == prefix && !items[0].snippet {
+            items.clear();
+        }
         if items.is_empty() {
             self.completion = None;
-            if force {
+            if force && self.comp_wanted.is_none() {
                 self.set_status("Geen suggesties", false);
             }
         } else {
             let sel = self.completion.as_ref().map(|c| c.sel.min(items.len() - 1)).unwrap_or(0);
-            self.completion = Some(Completion { items, sel, start });
+            self.completion = Some(Completion { items, sel, start: wstart });
         }
     }
 
@@ -1363,21 +2827,41 @@ impl SuosStorm {
         self.focus_editor = true;
     }
 
+    fn close_completion(&mut self) {
+        self.completion = None;
+        self.comp_wanted = None;
+    }
+
     fn accept_completion(&mut self, ctx: &egui::Context, i: usize) {
         let Some(c) = self.completion.take() else { return };
+        self.comp_wanted = None;
+        self.lsp_comp = None;
         let Some(item) = c.items.get(i).cloned() else { return };
         if self.tabs.is_empty() {
             return;
         }
         let tab = &mut self.tabs[self.active];
-        let id = tab.editor_id();
-        let cursor = get_sel(ctx, id).map(|s| s.1).unwrap_or(tab.sel.1);
-        if cursor < c.start {
+        if tab.read_only {
             return;
         }
-        let (b0, b1) = (edit::byte_at(&tab.text, c.start), edit::byte_at(&tab.text, cursor));
-        tab.text.replace_range(b0..b1, &item);
-        let nc = c.start + item.chars().count();
+        let id = tab.editor_id();
+        let cursor = get_sel(ctx, id).map(|s| s.1).unwrap_or(tab.sel.1);
+        let start = item.start.filter(|&s| s <= cursor && cursor - s <= 200).unwrap_or(c.start);
+        if cursor < start {
+            return;
+        }
+        let end = item.end.filter(|&e| e > cursor && e - cursor <= 200).unwrap_or(cursor);
+        let (text, caret) = if item.snippet {
+            lsp::strip_snippet(&item.insert)
+        } else {
+            (item.insert.clone(), None)
+        };
+        let n = text.chars().count();
+        let mut edits = vec![(start, end, text)];
+        edits.extend(item.extra.iter().filter(|e| e.1 <= start || e.0 >= end).cloned());
+        // volg het einde van de hoofdbewerking; extra bewerkingen ervoor verschuiven het
+        let pos_end = edit::apply_edits(&mut tab.text, &edits, end);
+        let nc = pos_end - n + caret.unwrap_or(n);
         tab.dirty = true;
         tab.rev += 1;
         tab.sel = (nc, nc);
@@ -1800,16 +3284,23 @@ impl SuosStorm {
                         c.sel = (c.sel + n.max(1) - 1) % n.max(1);
                     }
                 } else if k(Modifiers::NONE, Key::Escape) {
-                    self.completion = None;
+                    self.close_completion();
                 } else if k(Modifiers::NONE, Key::Enter) || k(Modifiers::NONE, Key::Tab) {
                     let i = self.completion.as_ref().map(|c| c.sel).unwrap_or(0);
                     self.accept_completion(ctx, i);
                 }
             }
             if k(Modifiers::NONE, Key::Escape) {
-                if self.find.open {
+                if self.hover.quick {
+                    self.hover = Hover { seq: self.hover.seq, ..Default::default() };
+                } else if self.find.open {
                     self.find.open = false;
                 }
+            }
+            if k(ctrl, Key::B) {
+                self.run_action(ctx, Action::GotoDefinition);
+            } else if k(ctrl, Key::Q) {
+                self.run_action(ctx, Action::QuickDoc);
             }
             if k(ctrl, Key::D) {
                 self.editor_op(ctx, Op::Duplicate);
@@ -1829,7 +3320,23 @@ impl SuosStorm {
         }
 
         // Globaal (meest specifieke combinaties eerst)
-        let a = if k(cs, Key::F) {
+        let a = if k(Modifiers::SHIFT, Key::F9) {
+            Some(Action::DebugFile)
+        } else if k(Modifiers::SHIFT, Key::F8) {
+            Some(Action::DebugStepOut)
+        } else if k(ctrl, Key::F8) {
+            Some(Action::ToggleBreakpoint)
+        } else if k(Modifiers::NONE, Key::F9) {
+            Some(Action::DebugResume)
+        } else if k(Modifiers::NONE, Key::F8) {
+            Some(Action::DebugStepOver)
+        } else if k(Modifiers::NONE, Key::F7) {
+            Some(Action::DebugStepInto)
+        } else if k(alt, Key::Num5) {
+            Some(Action::ToggleDebug)
+        } else if k(cs, Key::K) {
+            Some(Action::GitPush)
+        } else if k(cs, Key::F) {
             Some(Action::FindInFiles)
         } else if k(cs, Key::R) {
             Some(Action::ReplaceInFiles)
@@ -1847,6 +3354,18 @@ impl SuosStorm {
             Some(Action::Settings)
         } else if k(ca, Key::N) {
             Some(Action::NewFile)
+        } else if k(ctrl, Key::K) {
+            Some(Action::GitCommit)
+        } else if k(ctrl, Key::T) {
+            Some(Action::GitPull)
+        } else if k(Modifiers::SHIFT, Key::F2) {
+            Some(Action::PrevProblem)
+        } else if k(Modifiers::NONE, Key::F2) {
+            Some(Action::NextProblem)
+        } else if k(alt, Key::Num6) {
+            Some(Action::ToggleProblems)
+        } else if k(alt, Key::Num0) {
+            Some(Action::ToggleGit)
         } else if k(ctrl, Key::S) {
             Some(Action::Save)
         } else if k(ctrl, Key::O) {
@@ -1893,6 +3412,10 @@ impl SuosStorm {
             None
         };
         if let Some(a) = a {
+            // Alt+cijfer kan ook als teksttoets binnenkomen; die mag niet in de editor belanden.
+            if ctx.input(|i| i.modifiers.alt) {
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+            }
             self.run_action(ctx, a);
         }
 
@@ -2034,6 +3557,11 @@ impl SuosStorm {
                                 Some(Action::RecentFiles),
                                 Some(Action::GotoLine),
                                 None,
+                                Some(Action::GotoDefinition),
+                                Some(Action::QuickDoc),
+                                Some(Action::NextProblem),
+                                Some(Action::PrevProblem),
+                                None,
                                 Some(Action::NextTab),
                                 Some(Action::PrevTab),
                             ],
@@ -2046,19 +3574,52 @@ impl SuosStorm {
                                 Some(Action::ToggleProject),
                                 Some(Action::ToggleStructure),
                                 Some(Action::ToggleTerminal),
+                                Some(Action::ToggleProblems),
+                                Some(Action::ToggleGit),
+                                Some(Action::ToggleDebug),
                                 None,
                                 Some(Action::ZoomIn),
                                 Some(Action::ZoomOut),
                                 Some(Action::ZoomReset),
                                 None,
                                 Some(Action::RefreshProject),
+                                Some(Action::RestartLsp),
+                            ],
+                        );
+                    });
+                    ui.menu_button("Git", |ui| {
+                        self.menu_items(
+                            ui,
+                            &[
+                                Some(Action::GitCommit),
+                                Some(Action::GitPush),
+                                Some(Action::GitPull),
+                                None,
+                                Some(Action::GitNewBranch),
+                                Some(Action::GitRefresh),
+                                None,
+                                Some(Action::GitInit),
                             ],
                         );
                     });
                     ui.menu_button("Uitvoeren", |ui| {
                         self.menu_items(
                             ui,
-                            &[Some(Action::RunFile), Some(Action::StopRun), None, Some(Action::PhpServer)],
+                            &[
+                                Some(Action::RunFile),
+                                Some(Action::StopRun),
+                                None,
+                                Some(Action::DebugFile),
+                                Some(Action::DebugListen),
+                                Some(Action::ToggleBreakpoint),
+                                None,
+                                Some(Action::DebugResume),
+                                Some(Action::DebugStepOver),
+                                Some(Action::DebugStepInto),
+                                Some(Action::DebugStepOut),
+                                None,
+                                Some(Action::PhpServer),
+                            ],
                         );
                     });
                     ui.menu_button("Help", |ui| {
@@ -2098,6 +3659,16 @@ impl SuosStorm {
     // ─────────── UI: statusbalk ───────────
 
     fn status_ui(&mut self, ctx: &egui::Context) {
+        let diags = self.tab_diags(self.active);
+        let errs = diags.iter().filter(|d| d.severity == 1).count();
+        let warns = diags.iter().filter(|d| d.severity == 2).count();
+        let lsp_state = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| t.path.as_deref())
+            .and_then(lsp::server_for)
+            .map(|(k, _)| (k, self.lsp.state(k)));
+        let mut checkout: Option<String> = None;
         egui::TopBottomPanel::bottom("status")
             .exact_height(24.0)
             .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(8.0, 3.0)))
@@ -2119,6 +3690,39 @@ impl SuosStorm {
                         ui.label(RichText::new("Indexeren…").small().color(TEXT_DIM));
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        // Git-branch (helemaal rechts, zoals in PhpStorm)
+                        if self.git.root.is_some() {
+                            let st = &self.git.status;
+                            let mut label = format!("⎇ {}", if st.branch.is_empty() { "?" } else { &st.branch });
+                            if st.ahead > 0 {
+                                label.push_str(&format!(" ↑{}", st.ahead));
+                            }
+                            if st.behind > 0 {
+                                label.push_str(&format!(" ↓{}", st.behind));
+                            }
+                            let branches = self.git.branches.clone();
+                            let current = st.branch.clone();
+                            ui.menu_button(RichText::new(label).small().color(TEXT), |ui| {
+                                ui.label(RichText::new("Branches").small().color(TEXT_DIM));
+                                for b in &branches {
+                                    let txt = if *b == current { format!("● {b}") } else { format!("   {b}") };
+                                    if ui.button(txt).clicked() {
+                                        if *b != current {
+                                            checkout = Some(b.clone());
+                                        }
+                                        ui.close_menu();
+                                    }
+                                }
+                                ui.separator();
+                                for a in [Action::GitNewBranch, Action::GitPull, Action::GitPush, Action::GitCommit] {
+                                    if ui.button(a.label()).clicked() {
+                                        self.pending.push(a);
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
+                            ui.separator();
+                        }
                         if let Some(t) = self.tabs.get(self.active) {
                             let (l, c) = edit::line_col(&t.text, t.sel.1);
                             let sel_len = t.sel.0.abs_diff(t.sel.1);
@@ -2134,15 +3738,49 @@ impl SuosStorm {
                             ui.label(small(if t.bom { "UTF-8 BOM".into() } else { "UTF-8".into() }));
                             ui.label(small(if t.crlf { "CRLF".into() } else { "LF".into() }));
                             ui.label(small(t.lang.name().into()));
+                            if let Some((key, st)) = &lsp_state {
+                                let name = lsp::spec(key).map(|s| s.name).unwrap_or(key);
+                                let (dot, col, tip) = match st {
+                                    lsp::State::Running => ("●", OK, format!("Taalserver {name} actief")),
+                                    lsp::State::Starting => ("◌", WARN, format!("Taalserver {name} start…")),
+                                    lsp::State::Failed(e) => ("○", ERR, format!("Taalserver {name}: {e}\nKlik voor instellingen")),
+                                    lsp::State::Off => ("○", TEXT_DIM, format!("Taalserver {name} niet gestart")),
+                                };
+                                let r = ui.add(egui::Label::new(RichText::new(dot).small().color(col)).sense(Sense::click()));
+                                if r.on_hover_text(tip).clicked() {
+                                    self.pending.push(Action::Settings);
+                                }
+                            }
                             if sel_len > 0 {
                                 ui.label(small(format!("{l1}:{c1} ({sel_len} tekens)", l1 = l + 1, c1 = c + 1)));
                             } else {
                                 ui.label(small(format!("{}:{}", l + 1, c + 1)));
                             }
+                            if errs + warns > 0 {
+                                let mut job = LayoutJob::default();
+                                let f = FontId::proportional(11.5);
+                                if errs > 0 {
+                                    job.append(&format!("✖ {errs}  "), 0.0, TextFormat { font_id: f.clone(), color: ERR, ..Default::default() });
+                                }
+                                if warns > 0 {
+                                    job.append(&format!("⚠ {warns}"), 0.0, TextFormat { font_id: f, color: WARN, ..Default::default() });
+                                }
+                                let r = ui.add(egui::Label::new(job).sense(Sense::click()));
+                                if r.on_hover_text("Problemen (Alt+6) — F2 springt naar het volgende").clicked() {
+                                    self.persist.show_bottom = true;
+                                    self.bottom = Bottom::Problems;
+                                }
+                            }
                         }
                     });
                 });
             });
+        if let Some(b) = checkout {
+            if self.tabs.iter().any(|t| t.dirty) && !self.save_all() {
+                return;
+            }
+            self.git_op(ctx, "Checkout", vec![vec!["switch".into(), b]], None, true);
+        }
     }
 
     // ─────────── UI: projectboom ───────────
@@ -2255,8 +3893,15 @@ impl SuosStorm {
             paint_file_icon(p, pos2(x + 18.0, cy), Lang::from_path(path));
         }
         let dirty = self.tabs.iter().any(|t| t.dirty && t.path.as_deref() == Some(path));
+        let change = if is_dir || self.git.by_path.is_empty() {
+            None
+        } else {
+            self.git.by_path.get(&git::path_key(path)).copied()
+        };
         let col = if dim {
             TEXT_DIM
+        } else if let Some(c) = change {
+            change_color(c)
         } else if dirty {
             ACCENT
         } else if is_active {
@@ -2480,6 +4125,20 @@ impl SuosStorm {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.bottom, Bottom::Terminal, "Terminal");
                         ui.selectable_value(&mut self.bottom, Bottom::Find, "Zoeken in bestanden");
+                        let np: usize = self.problem_count();
+                        let pl = if np > 0 { format!("Problemen ({np})") } else { "Problemen".into() };
+                        ui.selectable_value(&mut self.bottom, Bottom::Problems, pl);
+                        let ng = self.git.status.files.len();
+                        let gl = if ng > 0 { format!("Git ({ng})") } else { "Git".into() };
+                        ui.selectable_value(&mut self.bottom, Bottom::Git, gl);
+                        let dl = if self.dbg.paused() {
+                            RichText::new("Debug ●").color(WARN)
+                        } else if self.dbg.session() {
+                            RichText::new("Debug ●").color(OK)
+                        } else {
+                            RichText::new("Debug")
+                        };
+                        ui.selectable_value(&mut self.bottom, Bottom::Debug, dl);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("×").on_hover_text("Verbergen").clicked() {
                                 self.persist.show_bottom = false;
@@ -2498,8 +4157,354 @@ impl SuosStorm {
                 match self.bottom {
                     Bottom::Terminal => self.terminal_ui(ui),
                     Bottom::Find => self.fif_ui(ui),
+                    Bottom::Problems => self.problems_ui(ui),
+                    Bottom::Git => self.git_ui(ui),
+                    Bottom::Debug => self.debug_ui(ui),
                 }
             });
+    }
+
+    /// Alle problemen: diagnostiek van de taalservers plus de ingebouwde controle van open tabs.
+    fn all_problems(&self) -> Vec<(PathBuf, Vec<lsp::Diag>)> {
+        let mut map: HashMap<String, (PathBuf, Vec<lsp::Diag>)> = HashMap::new();
+        for (p, d) in self.lsp.diags.values() {
+            map.entry(git::path_key(p)).or_insert_with(|| (p.clone(), Vec::new())).1.extend(d.iter().cloned());
+        }
+        for t in &self.tabs {
+            if let (Some(p), Some((_, m))) = (&t.path, &t.markup) {
+                if !m.is_empty() {
+                    map.entry(git::path_key(p)).or_insert_with(|| (p.clone(), Vec::new())).1.extend(m.iter().cloned());
+                }
+            }
+        }
+        let mut v: Vec<(PathBuf, Vec<lsp::Diag>)> = map
+            .into_values()
+            .map(|(p, mut d)| {
+                d.retain(|x| x.severity <= 3);
+                d.sort_by_key(|x| (x.severity, x.line, x.col));
+                (p, d)
+            })
+            .filter(|x| !x.1.is_empty())
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
+    fn problem_count(&self) -> usize {
+        self.all_problems().iter().map(|x| x.1.len()).sum()
+    }
+
+    fn problems_ui(&mut self, ui: &mut egui::Ui) {
+        let all = self.all_problems();
+        let mut go: Option<(PathBuf, usize, usize)> = None;
+        egui::ScrollArea::vertical().id_source("problems").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(4.0);
+            if all.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Geen problemen gevonden.").color(TEXT_DIM));
+                });
+                let off: Vec<&str> = lsp::SERVERS
+                    .iter()
+                    .filter(|s| matches!(self.lsp.state(s.key), lsp::State::Failed(_)))
+                    .map(|s| s.name)
+                    .collect();
+                if !off.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!("Niet actief: {} — zie Instellingen → Taalservers", off.join(", ")))
+                                .small()
+                                .color(TEXT_DIM),
+                        );
+                    });
+                }
+                return;
+            }
+            for (path, ds) in &all {
+                let name = self
+                    .root
+                    .as_ref()
+                    .map(|r| project::rel(r, path))
+                    .unwrap_or_else(|| path.display().to_string());
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    paint_file_icon(ui.painter(), ui.cursor().min + vec2(6.0, 9.0), Lang::from_path(path));
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(name).strong().color(Color32::WHITE));
+                    ui.label(RichText::new(format!("{}", ds.len())).small().color(TEXT_DIM));
+                });
+                for d in ds {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(0x32, 0x35, 0x37));
+                    }
+                    let p = ui.painter();
+                    p.text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, sev_icon(d.severity), FontId::proportional(12.0), sev_color(d.severity));
+                    let msg: String = d.message.lines().next().unwrap_or("").chars().take(220).collect();
+                    let r = p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(13.0), TEXT);
+                    p.text(
+                        pos2(r.right() + 10.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{} :{}:{}", d.source, d.line + 1, d.col + 1),
+                        FontId::proportional(11.5),
+                        TEXT_DIM,
+                    );
+                    let resp = resp.on_hover_text(&d.message);
+                    if resp.clicked() {
+                        go = Some((path.clone(), d.line, d.col));
+                    }
+                }
+                ui.add_space(4.0);
+            }
+        });
+        if let Some((p, l, c)) = go {
+            self.goto_lsp(&p, l, c);
+        }
+    }
+
+    fn git_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if self.root.is_none() {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Open een projectmap om git te gebruiken.").color(TEXT_DIM));
+            });
+            return;
+        }
+        if self.git.root.is_none() {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                if !self.git.checked_root {
+                    ui.spinner();
+                    ui.label(RichText::new("Git-status ophalen…").color(TEXT_DIM));
+                } else {
+                    ui.label(RichText::new("Deze map is geen git-repository.").color(TEXT_DIM));
+                    if ui.button("Git-repository aanmaken").clicked() {
+                        self.pending.push(Action::GitInit);
+                    }
+                }
+            });
+            return;
+        }
+        let mut diff_for: Option<git::FileStatus> = None;
+        let mut open: Option<PathBuf> = None;
+        let mut rollback: Option<Vec<git::FileStatus>> = None;
+        let mut do_commit: Option<bool> = None;
+        let repo = self.git.root.clone().unwrap();
+        let files = self.git.status.files.clone();
+        let busy = self.git.busy.as_ref().map(|b| b.0.clone());
+        let avail = ui.available_size();
+        ui.horizontal_top(|ui| {
+            // ── links: wijzigingen + commitbericht
+            let left_w = (avail.x * 0.42).clamp(280.0, 560.0);
+            ui.allocate_ui_with_layout(vec2(left_w, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(left_w);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    let st = &self.git.status;
+                    let mut b = format!("⎇ {}", st.branch);
+                    if let Some(u) = &st.upstream {
+                        b.push_str(&format!("  → {u}"));
+                    }
+                    ui.label(RichText::new(b).color(Color32::WHITE));
+                    if st.ahead > 0 {
+                        ui.label(RichText::new(format!("↑{}", st.ahead)).color(OK)).on_hover_text("Commits om te pushen");
+                    }
+                    if st.behind > 0 {
+                        ui.label(RichText::new(format!("↓{}", st.behind)).color(WARN)).on_hover_text("Commits om te pullen");
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(4.0);
+                        if let Some(b) = &busy {
+                            ui.spinner();
+                            ui.label(RichText::new(format!("{b}…")).small().color(TEXT_DIM));
+                        } else {
+                            if ui.small_button("Push").on_hover_text("Ctrl+Shift+K").clicked() {
+                                self.pending.push(Action::GitPush);
+                            }
+                            if ui.small_button("Pull").on_hover_text("Ctrl+T").clicked() {
+                                self.pending.push(Action::GitPull);
+                            }
+                            if ui.small_button("🔄").on_hover_text("Vernieuwen").clicked() {
+                                self.pending.push(Action::GitRefresh);
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                let list_h = (avail.y - 150.0).max(60.0);
+                egui::ScrollArea::vertical().id_source("git_files").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if files.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Geen wijzigingen.").color(TEXT_DIM));
+                        });
+                    } else {
+                        let all = self.git.unchecked.is_empty();
+                        let mut all_v = all;
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.0);
+                            if ui.checkbox(&mut all_v, RichText::new(format!("Wijzigingen ({})", files.len())).color(TEXT)).changed() {
+                                if all_v {
+                                    self.git.unchecked.clear();
+                                } else {
+                                    self.git.unchecked = files.iter().map(|f| f.path.clone()).collect();
+                                }
+                            }
+                        });
+                    }
+                    for f in &files {
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            let mut on = !self.git.unchecked.contains(&f.path);
+                            if ui.checkbox(&mut on, "").changed() {
+                                if on {
+                                    self.git.unchecked.remove(&f.path);
+                                } else {
+                                    self.git.unchecked.insert(f.path.clone());
+                                }
+                            }
+                            let col = change_color(f.change);
+                            let selected = self.git.sel.as_deref() == Some(f.path.as_str());
+                            let (name, dir) = match f.path.rsplit_once('/') {
+                                Some((d, n)) => (n.to_string(), d.to_string()),
+                                None => (f.path.clone(), String::new()),
+                            };
+                            let mut txt = RichText::new(format!("{}  {name}", f.change.letter())).color(col);
+                            if selected {
+                                txt = txt.strong();
+                            }
+                            let r = ui.add(egui::Label::new(txt).sense(Sense::click()));
+                            if !dir.is_empty() {
+                                ui.label(RichText::new(dir).small().color(TEXT_DIM));
+                            }
+                            if let Some(o) = &f.orig {
+                                ui.label(RichText::new(format!("← {o}")).small().color(TEXT_DIM));
+                            }
+                            if r.clicked() {
+                                diff_for = Some(f.clone());
+                            }
+                            if r.double_clicked() && f.change != git::Change::Deleted {
+                                open = Some(repo.join(&f.path));
+                            }
+                            r.context_menu(|ui| {
+                                if f.change != git::Change::Deleted && ui.button("Openen").clicked() {
+                                    open = Some(repo.join(&f.path));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Verschillen tonen").clicked() {
+                                    diff_for = Some(f.clone());
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button("Wijzigingen terugdraaien…").clicked() {
+                                    rollback = Some(vec![f.clone()]);
+                                    ui.close_menu();
+                                }
+                            });
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                let r = ui.add(
+                    egui::TextEdit::multiline(&mut self.git.message)
+                        .hint_text("Commitbericht (Ctrl+Enter = commit)")
+                        .desired_rows(3)
+                        .desired_width(left_w - 10.0),
+                );
+                if std::mem::take(&mut self.git.focus_msg) {
+                    r.request_focus();
+                }
+                if r.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) {
+                    do_commit = Some(false);
+                }
+                ui.horizontal(|ui| {
+                    let n = files.iter().filter(|f| !self.git.unchecked.contains(&f.path)).count();
+                    let enabled = busy.is_none() && n > 0;
+                    if ui.add_enabled(enabled, egui::Button::new(RichText::new(format!("Commit ({n})")).color(Color32::WHITE)).fill(Color32::from_rgb(0x36, 0x5E, 0x9D))).clicked() {
+                        do_commit = Some(false);
+                    }
+                    if ui.add_enabled(enabled, egui::Button::new("Commit en push")).clicked() {
+                        do_commit = Some(true);
+                    }
+                    if ui.add_enabled(busy.is_none() && n > 0, egui::Button::new("Terugdraaien…")).on_hover_text("Geselecteerde wijzigingen terugdraaien").clicked() {
+                        rollback = Some(files.iter().filter(|f| !self.git.unchecked.contains(&f.path)).cloned().collect());
+                    }
+                });
+            });
+            ui.separator();
+            // ── rechts: diff of log
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                let font = FontId::monospace((self.persist.font_size - 1.5).max(9.0));
+                egui::ScrollArea::both().id_source("git_diff").auto_shrink([false, false]).show(ui, |ui| {
+                    if let Some((p, d)) = &self.git.diff {
+                        ui.label(RichText::new(p).strong().color(Color32::WHITE));
+                        ui.add_space(2.0);
+                        let mut job = LayoutJob::default();
+                        for line in d.lines().take(5000) {
+                            let col = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+                                TEXT_DIM
+                            } else if line.starts_with('+') {
+                                GIT_ADDED
+                            } else if line.starts_with('-') {
+                                GIT_UNTRACKED
+                            } else if line.starts_with("@@") {
+                                INFO
+                            } else {
+                                TEXT
+                            };
+                            let bg = if line.starts_with('+') && !line.starts_with("+++") {
+                                Color32::from_rgb(0x2C, 0x3A, 0x2C)
+                            } else if line.starts_with('-') && !line.starts_with("---") {
+                                Color32::from_rgb(0x40, 0x2C, 0x2C)
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            job.append(&format!("{line}\n"), 0.0, TextFormat { font_id: font.clone(), color: col, background: bg, ..Default::default() });
+                        }
+                        if d.trim().is_empty() {
+                            ui.label(RichText::new("Geen verschillen (bijv. alleen regeleinden of rechten).").color(TEXT_DIM));
+                        } else {
+                            ui.label(job);
+                        }
+                    } else if self.git.diff_rx.is_some() {
+                        ui.spinner();
+                    } else if self.git.log.is_empty() {
+                        ui.label(RichText::new("Klik op een bestand om de verschillen te zien. Dubbelklik om het te openen.").color(TEXT_DIM));
+                    } else {
+                        for (l, err) in self.git.log.iter().rev().take(40) {
+                            ui.label(RichText::new(l).monospace().color(if *err { ERR } else { TEXT_DIM }));
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(f) = diff_for {
+            if self.git.sel.as_deref() == Some(f.path.as_str()) && self.git.diff.is_some() {
+                self.git.sel = None;
+                self.git.diff = None;
+            } else {
+                self.git.diff = None;
+                self.git_show_diff(&ctx, &f);
+            }
+        }
+        if let Some(p) = open {
+            self.open_file(&p, None);
+        }
+        if let Some(files) = rollback {
+            if !files.is_empty() {
+                self.dialog = Some(Dialog::GitRollback { files });
+            }
+        }
+        if let Some(push) = do_commit {
+            self.git_commit(&ctx, push);
+        }
     }
 
     fn terminal_ui(&mut self, ui: &mut egui::Ui) {
@@ -3068,6 +5073,46 @@ impl SuosStorm {
             self.active = 0;
         }
         let idx = self.active;
+        let diags: Vec<lsp::Diag> = self.tab_diags(idx).into_iter().filter(|d| d.severity <= 3).collect();
+        let mut line_sev: HashMap<usize, u8> = HashMap::new();
+        for d in &diags {
+            let e = line_sev.entry(d.line).or_insert(9);
+            *e = (*e).min(d.severity);
+        }
+        let gmarks: HashMap<usize, git::Mark> = self.tabs[idx]
+            .gitmarks
+            .as_ref()
+            .map(|g| g.1.iter().copied().collect())
+            .unwrap_or_default();
+        let ctrl_down = ctx.input(|i| i.modifiers.command);
+        // (regel, utf16-kolom, woordbegin, pointer, woord)
+        let mut hovered: Option<(usize, usize, usize, Pos2, String)> = None;
+        // Debugger: breakpoints en uitvoeringsregel in dit bestand (0-gebaseerd)
+        let tab_key = self.tabs[idx].path.as_deref().map(git::path_key);
+        let bp_lines: HashSet<usize> = match &tab_key {
+            Some(k) => self
+                .persist
+                .breakpoints
+                .iter()
+                .filter(|(p, _)| git::path_key(p) == *k)
+                .map(|(_, l)| l.saturating_sub(1))
+                .collect(),
+            None => HashSet::new(),
+        };
+        let exec_line: Option<(usize, bool)> = match (&self.dbg.state, &tab_key) {
+            (debug::State::Break(p, l), Some(k)) => {
+                let f = self.dbg.stack.get(self.dbg.frame).filter(|_| self.dbg.frame > 0);
+                match f {
+                    Some(fr) if git::path_key(&fr.file) == *k => Some((fr.line.saturating_sub(1), false)),
+                    Some(_) => None,
+                    None if git::path_key(p) == *k => Some((l.saturating_sub(1), true)),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        let mut gutter_click: Option<f32> = None;
+        let mut toggle_bp: Option<usize> = None;
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -3079,7 +5124,7 @@ impl SuosStorm {
         }
         let lines = edit::line_count(&tab.text);
         let digits = lines.to_string().len().max(3);
-        let gutter_w = digits as f32 * cw + 26.0;
+        let gutter_w = digits as f32 * cw + 40.0;
         let lang = if tab.text.len() > 3_000_000 { Lang::Plain } else { tab.lang };
         let read_only = tab.read_only;
         let ro_owned = if read_only { tab.text.clone() } else { String::new() };
@@ -3111,10 +5156,17 @@ impl SuosStorm {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let bg_idx = ui.painter().add(Shape::Noop);
-                    let (_space, _) = ui.allocate_exact_size(
+                    let exec_idx = ui.painter().add(Shape::Noop);
+                    let (_space, gresp) = ui.allocate_exact_size(
                         vec2(gutter_w, rows as f32 * row_h + 2.0 * margin_y),
-                        Sense::hover(),
+                        Sense::click(),
                     );
+                    if gresp.clicked() {
+                        gutter_click = gresp.interact_pointer_pos().map(|p| p.y);
+                    }
+                    if gresp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let te = if read_only {
                         egui::TextEdit::multiline(&mut ro_view)
                     } else {
@@ -3151,6 +5203,27 @@ impl SuosStorm {
                         );
                         ui.painter().set(bg_idx, Shape::rect_filled(r, 0.0, CUR_LINE));
                     }
+                    // regel waar de debugger staat
+                    if let Some((el, top)) = exec_line {
+                        if let Some(row) = galley.rows.get(el) {
+                            let y = gpos.y + row.rect.min.y;
+                            let r = Rect::from_min_max(
+                                pos2(clip.left(), y),
+                                pos2(clip.right().max(gpos.x + row.rect.max.x), y + row.rect.height()),
+                            );
+                            let c = if top { Color32::from_rgb(0x2D, 0x4B, 0x73) } else { Color32::from_rgb(0x3A, 0x3F, 0x4E) };
+                            ui.painter().set(exec_idx, Shape::rect_filled(r, 0.0, c));
+                        }
+                    }
+                    // klik in de kantlijn → breakpoint
+                    if let Some(cy) = gutter_click {
+                        let ry = cy - gpos.y;
+                        toggle_bp = galley
+                            .rows
+                            .iter()
+                            .position(|r| ry >= r.rect.min.y && ry < r.rect.max.y)
+                            .or_else(|| (ry >= 0.0).then(|| galley.rows.len().saturating_sub(1)));
+                    }
 
                     // bijpassende haakjes
                     if text.len() < 2_000_000 {
@@ -3164,6 +5237,73 @@ impl SuosStorm {
                                         vec2(cw, row.rect.height()),
                                     );
                                     ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(0x7A, 0x88, 0x96)));
+                                }
+                            }
+                        }
+                    }
+
+                    // diagnostiek: golflijnen onder het bereik
+                    let col_x = |row: &egui::epaint::text::Row, col16: usize| -> f32 {
+                        let mut c = 0;
+                        for g in &row.glyphs {
+                            if c >= col16 {
+                                return g.pos.x;
+                            }
+                            c += g.chr.len_utf16();
+                        }
+                        row.rect.max.x
+                    };
+                    for d in &diags {
+                        let last = d.end_line.max(d.line).min(d.line + 300);
+                        for l in d.line..=last {
+                            let Some(row) = galley.rows.get(l) else { break };
+                            let y = gpos.y + row.rect.max.y - 1.5;
+                            if y < clip.top() - 4.0 || y > clip.bottom() + row_h {
+                                continue;
+                            }
+                            let mut x0 = if l == d.line { col_x(row, d.col) } else { row.rect.min.x };
+                            let mut x1 = if l == d.end_line { col_x(row, d.end_col) } else { row.rect.max.x };
+                            if x1 - x0 < cw * 0.9 {
+                                if x0 >= row.rect.max.x - 0.5 && x0 > row.rect.min.x {
+                                    x0 = (x0 - cw).max(row.rect.min.x);
+                                }
+                                x1 = x0 + cw;
+                            }
+                            paint_squiggle(ui.painter(), gpos.x + x0, gpos.x + x1, y, sev_color(d.severity));
+                        }
+                    }
+
+                    // muispositie → (regel, utf16-kolom) voor hover en Ctrl+klik
+                    if let Some(p) = out.response.hover_pos() {
+                        let rel = p - gpos;
+                        if p.x > clip.left() + gutter_w {
+                            if let Some((line, row)) = galley
+                                .rows
+                                .iter()
+                                .enumerate()
+                                .find(|(_, r)| rel.y >= r.rect.min.y && rel.y < r.rect.max.y)
+                            {
+                                if rel.x <= row.rect.max.x && !row.glyphs.is_empty() {
+                                    let k = row.glyphs.iter().rposition(|g| g.pos.x <= rel.x).unwrap_or(0);
+                                    let isw = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                                    let mut ws = k;
+                                    while ws > 0 && isw(row.glyphs[ws - 1].chr) && isw(row.glyphs[k].chr) {
+                                        ws -= 1;
+                                    }
+                                    let mut we = k;
+                                    while we < row.glyphs.len() && isw(row.glyphs[we].chr) {
+                                        we += 1;
+                                    }
+                                    let col16: usize = row.glyphs[..k].iter().map(|g| g.chr.len_utf16()).sum();
+                                    let word: String = row.glyphs[ws..we.max(ws)].iter().map(|g| g.chr).collect();
+                                    hovered = Some((line, col16, ws, p, word));
+                                    if ctrl_down && we > ws {
+                                        let x0 = gpos.x + row.glyphs[ws].pos.x;
+                                        let x1 = gpos.x + row.glyphs.get(we).map(|g| g.pos.x).unwrap_or(row.rect.max.x);
+                                        let y = gpos.y + row.rect.max.y - 1.0;
+                                        ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, ACCENT));
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
                                 }
                             }
                         }
@@ -3195,7 +5335,46 @@ impl SuosStorm {
                         if y + row.rect.height() < clip.top() {
                             continue;
                         }
-                        let col = if i == cur_line { GUTTER_ACTIVE } else { GUTTER_TEXT };
+                        let col = match line_sev.get(&i) {
+                            Some(1) => ERR,
+                            Some(2) => WARN,
+                            _ if i == cur_line => GUTTER_ACTIVE,
+                            _ => GUTTER_TEXT,
+                        };
+                        let cy = y + row.rect.height() / 2.0;
+                        if bp_lines.contains(&i) {
+                            painter.circle_filled(pos2(gutter.left() + 10.0, cy), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
+                        }
+                        if let Some((el, top)) = exec_line {
+                            if el == i {
+                                let x = gutter.left() + 5.0;
+                                let c = if top { Color32::from_rgb(0xF2, 0xC5, 0x5C) } else { TEXT_DIM };
+                                painter.add(Shape::convex_polygon(
+                                    vec![pos2(x, cy - 5.0), pos2(x + 6.0, cy - 5.0), pos2(x + 11.0, cy), pos2(x + 6.0, cy + 5.0), pos2(x, cy + 5.0)],
+                                    c,
+                                    Stroke::new(1.0, Color32::from_black_alpha(120)),
+                                ));
+                            }
+                        }
+                        match gmarks.get(&i) {
+                            Some(git::Mark::Added) | Some(git::Mark::Modified) => {
+                                let c = if gmarks.get(&i) == Some(&git::Mark::Added) { GIT_ADDED } else { GIT_MODIFIED };
+                                painter.rect_filled(
+                                    Rect::from_min_size(pos2(gutter.right() - 6.0, y), vec2(3.0, row.rect.height())),
+                                    0.0,
+                                    c,
+                                );
+                            }
+                            Some(git::Mark::DeletedAbove) => {
+                                let x = gutter.right() - 7.0;
+                                painter.add(Shape::convex_polygon(
+                                    vec![pos2(x, y - 3.5), pos2(x + 5.0, y), pos2(x, y + 3.5)],
+                                    GIT_DELETED,
+                                    Stroke::NONE,
+                                ));
+                            }
+                            None => {}
+                        }
                         painter.text(
                             pos2(gutter.right() - 12.0, y + row.rect.height() / 2.0),
                             Align2::RIGHT_CENTER,
@@ -3230,12 +5409,139 @@ impl SuosStorm {
             }
         }
 
+        // Klik in de kantlijn → breakpoint aan/uit
+        if let (Some(l), Some(p)) = (toggle_bp, self.tabs[idx].path.clone()) {
+            self.toggle_breakpoint(&p, l + 1);
+        }
+
+        // Ctrl+klik → ga naar definitie
+        if clicked && ctrl_down {
+            if let Some(s) = new_sel {
+                self.close_completion();
+                self.goto_definition(s.1);
+                return;
+            }
+        }
+
+        // Hover: diagnostiek en documentatie onder de muis
+        let now = ctx.input(|i| i.time);
+        let pointer_busy = ctx.input(|i| i.pointer.any_down());
+        if self.hover.quick && (changed || clicked) {
+            self.hover = Hover { seq: self.hover.seq, ..Default::default() };
+        }
+        if !self.hover.quick {
+            match &hovered {
+                Some((line, col16, ws, _, word)) if !pointer_busy => {
+                    let (line, col16, ws) = (*line, *col16, *ws);
+                    let key = (uid, line, ws);
+                    if self.hover.key != Some(key) {
+                        self.hover = Hover {
+                            key: Some(key),
+                            pos16: (line, col16),
+                            since: now,
+                            seq: self.hover.seq,
+                            ..Default::default()
+                        };
+                    }
+                    let waited = now - self.hover.since;
+                    if waited < 0.5 {
+                        ctx.request_repaint_after(Duration::from_secs_f64(0.5 - waited + 0.01));
+                    } else if !self.hover.sent {
+                        self.hover.sent = true;
+                        // Debugger gepauzeerd: waarde van de variabele ophalen
+                        if self.dbg.paused() && word.starts_with('$') && word.len() > 1 {
+                            self.dbg.hover_eval(word);
+                        }
+                        if let Some(p) = self.tabs[idx].path.clone() {
+                            if self.lsp.has_doc(&p) {
+                                self.lsp_sync(Some(idx));
+                                self.hover.seq += 1;
+                                self.lsp.hover(&p, self.hover.pos16, uid, self.hover.seq);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if self.hover.key.is_some() {
+                        self.hover = Hover { seq: self.hover.seq, ..Default::default() };
+                    }
+                }
+            }
+        }
+        let tip_pos = if self.hover.quick { caret.map(|c| c + vec2(0.0, 4.0)) } else { hovered.as_ref().map(|h| h.3 + vec2(14.0, 18.0)) };
+        // waarde uit de debugger voor het woord onder de muis
+        let dbg_val: Option<debug::Var> = match (&hovered, &self.dbg.hover) {
+            (Some(h), Some((name, Some(v)))) if self.dbg.paused() && h.4 == *name => {
+                let mut v = v.clone();
+                if v.name.is_empty() {
+                    v.name = name.clone();
+                }
+                Some(v)
+            }
+            _ => None,
+        };
+        if let (Some(tp), Some(key)) = (tip_pos, self.hover.key) {
+            let ready = self.hover.quick || now - self.hover.since >= 0.5;
+            if ready && key.0 == uid && self.completion.is_none() {
+                let (hl, hc) = self.hover.pos16;
+                let here: Vec<&lsp::Diag> = if self.hover.quick {
+                    Vec::new()
+                } else {
+                    diags
+                        .iter()
+                        .filter(|d| {
+                            let s = (d.line, d.col);
+                            let e = (d.end_line, d.end_col.max(if d.end_line == d.line { d.col + 1 } else { 0 }));
+                            s <= (hl, hc) && (hl, hc) < e || (d.line == hl && d.col == d.end_col && hc + 1 >= d.col && hc <= d.col + 1)
+                        })
+                        .collect()
+                };
+                let doc = self.hover.text.clone().filter(|t| !t.trim().is_empty());
+                if !here.is_empty() || doc.is_some() || dbg_val.is_some() {
+                    egui::Area::new(Id::new("suos_hover"))
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(tp)
+                        .interactable(false)
+                        .show(&ctx, |ui| {
+                            egui::Frame::popup(ui.style())
+                                .fill(Color32::from_rgb(0x3C, 0x3F, 0x41))
+                                .inner_margin(Margin::same(8.0))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(560.0);
+                                    if let Some(v) = &dbg_val {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new(&v.name).monospace().color(VARIABLE));
+                                            ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+                                            ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
+                                        });
+                                        for c in v.children.iter().take(20) {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(14.0);
+                                                ui.label(RichText::new(&c.name).monospace().color(VARIABLE));
+                                                ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+                                                ui.label(RichText::new(c.summary()).monospace().color(value_color(c)));
+                                            });
+                                        }
+                                        if !here.is_empty() || doc.is_some() {
+                                            ui.separator();
+                                        }
+                                    }
+                                    hover_contents(ui, &here, doc.as_deref());
+                                });
+                        });
+                } else if self.hover.quick && self.hover.text.is_some() {
+                    self.set_status("Geen documentatie gevonden", false);
+                    self.hover = Hover { seq: self.hover.seq, ..Default::default() };
+                }
+            }
+        }
+
         // Aanvullen bijwerken
         if clicked {
-            self.completion = None;
+            self.close_completion();
         }
         if changed && !read_only {
-            if self.persist.auto_complete || self.completion.is_some() {
+            if self.persist.auto_complete || self.completion.is_some() || self.comp_wanted.is_some() {
                 self.refresh_completion(&ctx, false);
             }
         }
@@ -3251,12 +5557,12 @@ impl SuosStorm {
                         .fill(Color32::from_rgb(0x3C, 0x3F, 0x41))
                         .inner_margin(Margin::same(3.0))
                         .show(ui, |ui| {
-                            ui.set_min_width(220.0);
-                            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                            ui.set_min_width(300.0);
+                            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (i, it) in items.iter().enumerate() {
                                     let (rect, resp) = ui.allocate_exact_size(
-                                        vec2(ui.available_width().max(220.0), 22.0),
+                                        vec2(ui.available_width().max(300.0), 22.0),
                                         Sense::click(),
                                     );
                                     let p = ui.painter();
@@ -3265,14 +5571,44 @@ impl SuosStorm {
                                     } else if resp.hovered() {
                                         p.rect_filled(rect, 3.0, Color32::from_rgb(0x46, 0x4A, 0x4D));
                                     }
-                                    let col = if it.starts_with('$') { VARIABLE } else { TEXT };
-                                    p.text(
-                                        pos2(rect.left() + 8.0, rect.center().y),
+                                    if !it.badge.is_empty() {
+                                        let bc = match it.badge {
+                                            "f" => FUNCTION,
+                                            "v" | "p" => VARIABLE,
+                                            "c" | "C" | "I" | "E" | "s" => TYPE,
+                                            "k" => KEYWORD,
+                                            _ => TEXT_DIM,
+                                        };
+                                        p.text(
+                                            pos2(rect.left() + 10.0, rect.center().y),
+                                            Align2::CENTER_CENTER,
+                                            it.badge,
+                                            FontId::monospace(11.0),
+                                            bc,
+                                        );
+                                    }
+                                    let col = if it.label.starts_with('$') { VARIABLE } else { TEXT };
+                                    let lr = p.text(
+                                        pos2(rect.left() + 22.0, rect.center().y),
                                         Align2::LEFT_CENTER,
-                                        it,
+                                        &it.label,
                                         FontId::monospace(13.0),
                                         col,
                                     );
+                                    if !it.detail.is_empty() {
+                                        let mut d: String = it.detail.chars().take(48).collect();
+                                        if it.detail.chars().count() > 48 {
+                                            d.push('…');
+                                        }
+                                        let dr = p.text(
+                                            pos2(rect.right() - 8.0, rect.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            d,
+                                            FontId::proportional(11.5),
+                                            TEXT_DIM,
+                                        );
+                                        let _ = (lr, dr);
+                                    }
                                     if i == sel_i {
                                         resp.scroll_to_me(None);
                                     }
@@ -3507,6 +5843,115 @@ impl SuosStorm {
                     }
                 });
             }
+            Dialog::GitRollback { files } => {
+                let mut confirm = false;
+                win("Wijzigingen terugdraaien").show(ctx, |ui| {
+                    ui.label(format!("{} bestand(en) terugzetten naar de laatste commit:", files.len()));
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        for f in files.iter() {
+                            ui.label(RichText::new(format!("{}  {}", f.change.letter(), f.path)).monospace().color(change_color(f.change)));
+                        }
+                    });
+                    if files.iter().any(|f| f.change == git::Change::Untracked) {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Let op: niet-geversioneerde bestanden (?) worden verwijderd.").color(WARN));
+                    }
+                    ui.label(RichText::new("Dit kan niet ongedaan worden gemaakt.").small().color(TEXT_DIM));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Terugdraaien").color(ERR)).clicked() {
+                            confirm = true;
+                        }
+                        if ui.button("Annuleren").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if confirm {
+                    keep = false;
+                    let repo = self.git.root.clone();
+                    let mut restore = vec!["restore".to_string(), "--source=HEAD".into(), "--staged".into(), "--worktree".into(), "--".into()];
+                    let mut unstage = vec!["rm".to_string(), "--cached".into(), "-q".into(), "--".into()];
+                    let (mut nr, mut nu) = (0, 0);
+                    for f in files.iter() {
+                        match f.change {
+                            git::Change::Untracked => {
+                                if let Some(r) = &repo {
+                                    let p = r.join(&f.path);
+                                    if let Err(e) = std::fs::remove_file(&p) {
+                                        self.set_status(format!("Verwijderen mislukt: {e}"), true);
+                                    }
+                                    if let Some(i) = self.tabs.iter().position(|t| t.path.as_deref() == Some(p.as_path())) {
+                                        self.tabs[i].dirty = false;
+                                        self.close_tab(i, true);
+                                    }
+                                }
+                            }
+                            git::Change::Added => {
+                                unstage.push(f.path.clone());
+                                nu += 1;
+                            }
+                            _ => {
+                                restore.push(f.path.clone());
+                                if let Some(o) = &f.orig {
+                                    restore.push(o.clone());
+                                }
+                                nr += 1;
+                            }
+                        }
+                    }
+                    // Open tabs van deze bestanden niet als "gewijzigd" laten staan
+                    if let Some(r) = &repo {
+                        for f in files.iter() {
+                            let p = r.join(&f.path);
+                            for t in &mut self.tabs {
+                                if t.path.as_deref().map(git::path_key) == Some(git::path_key(&p)) {
+                                    t.dirty = false;
+                                }
+                            }
+                        }
+                    }
+                    let mut cmds = Vec::new();
+                    if nu > 0 {
+                        cmds.push(unstage);
+                    }
+                    if nr > 0 {
+                        cmds.push(restore);
+                    }
+                    if cmds.is_empty() {
+                        self.tree_cache.clear();
+                        self.git.refreshed = None;
+                    } else {
+                        self.git_op(ctx, "Terugdraaien", cmds, None, true);
+                    }
+                }
+            }
+            Dialog::NewBranch { name, focus } => {
+                let mut create = false;
+                win("Nieuwe branch").show(ctx, |ui| {
+                    ui.label(RichText::new(format!("Vanaf: {}", self.git.status.branch)).small().color(TEXT_DIM));
+                    let r = ui.add(egui::TextEdit::singleline(name).hint_text("bijv. feature/login").desired_width(320.0));
+                    if std::mem::take(focus) {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if (ui.button("Aanmaken en uitchecken").clicked() || enter) && !name.trim().is_empty() {
+                            create = true;
+                        }
+                        if ui.button("Annuleren").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if create {
+                    keep = false;
+                    let n = name.trim().replace(' ', "-");
+                    self.git_op(ctx, "Nieuwe branch", vec![vec!["switch".into(), "-c".into(), n]], None, true);
+                }
+            }
             Dialog::Settings => {
                 win("Instellingen").show(ctx, |ui| {
                     egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
@@ -3535,7 +5980,108 @@ impl SuosStorm {
                             ui.checkbox(&mut self.persist.show_bottom, "Terminal");
                         });
                         ui.end_row();
+                        ui.label("Foutcontrole");
+                        ui.checkbox(&mut self.persist.markup_check, "Ingebouwde XML/XHTML/HTML-controle");
+                        ui.end_row();
                     });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Taalservers (LSP)").strong().color(Color32::WHITE));
+                        ui.checkbox(&mut self.persist.lsp_enabled, "Gebruiken");
+                        if ui.button("Herstarten").on_hover_text("Na installeren of een gewijzigde opdracht").clicked() {
+                            self.pending.push(Action::RestartLsp);
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Slimme aanvulling, foutcontrole, documentatie (hover / Ctrl+Q) en ga-naar-definitie (Ctrl+B). De meeste servers installeer je met npm (Node.js).")
+                            .small()
+                            .color(TEXT_DIM),
+                    );
+                    ui.add_space(4.0);
+                    let mut install: Option<String> = None;
+                    egui::Grid::new("lsp_grid").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
+                        for s in lsp::SERVERS {
+                            let st = self.lsp.state(s.key);
+                            let found = lsp::split_cmd(&self.lsp.command_for(s.key))
+                                .first()
+                                .and_then(|p| lsp::find_program(p))
+                                .is_some();
+                            let (dot, col, tip) = match &st {
+                                lsp::State::Running => ("●", OK, "Actief".to_string()),
+                                lsp::State::Starting => ("◌", WARN, "Wordt gestart…".to_string()),
+                                lsp::State::Failed(e) => ("✖", ERR, e.clone()),
+                                lsp::State::Off if found => ("○", TEXT, "Geïnstalleerd; start zodra je een bestand opent".to_string()),
+                                lsp::State::Off => ("○", TEXT_DIM, "Niet gevonden in PATH".to_string()),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(dot).color(col)).on_hover_text(&tip);
+                                ui.label(s.name).on_hover_text(&tip);
+                            });
+                            let entry = self.persist.lsp_cmds.entry(s.key.to_string()).or_default();
+                            ui.add(egui::TextEdit::singleline(entry).hint_text(s.cmd).desired_width(250.0));
+                            if entry.trim().is_empty() {
+                                self.persist.lsp_cmds.remove(s.key);
+                            }
+                            if !s.install.is_empty() && !found {
+                                if ui.small_button("Installeren").on_hover_text(s.install).clicked() {
+                                    install = Some(s.install.to_string());
+                                }
+                            } else if s.key == "xml" && !found {
+                                ui.label(RichText::new("lemminx.exe in PATH zetten").small().color(TEXT_DIM))
+                                    .on_hover_text("Download de binaire LemMinX uit de releases van redhat-developer/vscode-xml op GitHub. Zonder LemMinX werkt de ingebouwde XML-controle.");
+                            } else {
+                                ui.label("");
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.label(RichText::new("Debugger (PHP / Xdebug)").strong().color(Color32::WHITE));
+                    egui::Grid::new("dbg_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                        ui.label("Poort");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.persist.debug_port).clamp_range(1024..=65535));
+                            ui.label(RichText::new("Xdebug 3: 9003").small().color(TEXT_DIM));
+                        });
+                        ui.end_row();
+                        ui.label("Verbindingen");
+                        ui.checkbox(&mut self.persist.debug_remote, "Ook van buitenaf (Docker, VM) — luistert op 0.0.0.0");
+                        ui.end_row();
+                        ui.label("Starten");
+                        ui.checkbox(&mut self.persist.debug_first_line, "Pauzeren op de eerste regel");
+                        ui.end_row();
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Padkoppelingen (pad op de server → lokale map)").small().color(TEXT_DIM));
+                    let mut remove: Option<usize> = None;
+                    for (i, m) in self.persist.debug_maps.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut m.remote).hint_text("/var/www/html").desired_width(200.0));
+                            ui.label("→");
+                            ui.add(egui::TextEdit::singleline(&mut m.local).hint_text(r"C:\projecten\site").desired_width(240.0));
+                            if ui.small_button("×").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        self.persist.debug_maps.remove(i);
+                    }
+                    if ui.small_button("+ Koppeling toevoegen").clicked() {
+                        let local = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
+                        self.persist.debug_maps.push(debug::PathMap { remote: "/var/www/html".into(), local });
+                    }
+                    if self.dbg.listening() && (self.dbg.port != self.persist.debug_port || self.dbg.allow_remote != self.persist.debug_remote) {
+                        ui.label(RichText::new("Zet 'Luisteren' uit en weer aan om de nieuwe poort te gebruiken.").small().color(WARN));
+                    }
+                    if let Some(cmd) = install {
+                        self.persist.show_bottom = true;
+                        self.bottom = Bottom::Terminal;
+                        self.term_run(cmd, ctx);
+                        self.term.lines.push(("Klik na afloop op 'Herstarten' bij Instellingen → Taalservers.".into(), TLine::Info));
+                    }
                     ui.add_space(8.0);
                     if ui.button("Sluiten").clicked() {
                         keep = false;
@@ -3641,6 +6187,31 @@ fn edit_match_bracket(s: &str, ci: usize) -> Option<(usize, usize)> {
 impl eframe::App for SuosStorm {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        // Taalserver-instellingen volgen
+        if self.lsp.enabled != self.persist.lsp_enabled {
+            self.lsp.enabled = self.persist.lsp_enabled;
+            if !self.lsp.enabled {
+                self.lsp.shutdown_all();
+                self.lsp_comp = None;
+            }
+            for t in &mut self.tabs {
+                t.lsp_path = None;
+            }
+        }
+        if self.lsp.overrides != self.persist.lsp_cmds {
+            self.lsp.overrides = self.persist.lsp_cmds.clone();
+        }
+        self.handle_lsp(ctx);
+        self.poll_git(ctx);
+        self.handle_debug(ctx);
+        if !self.tabs.is_empty() {
+            let a = self.active.min(self.tabs.len() - 1);
+            // ingebouwde controle voor alle tabs (alleen opnieuw als de tekst veranderde)
+            for i in 0..self.tabs.len() {
+                self.update_markup(i);
+            }
+            self.update_git_marks(ctx, a);
+        }
 
         // Slepen & neerzetten
         let dropped: Vec<PathBuf> =
@@ -3702,9 +6273,23 @@ impl eframe::App for SuosStorm {
             self.title = title;
         }
 
+        self.lsp_sync(None);
+        if self.lsp_pending_sync() {
+            ctx.request_repaint_after(Duration::from_millis(160));
+        }
+
         // Rustig verversen zolang er een proces of indexering loopt
-        if self.term.job.is_some() || self.index_rx.is_some() || self.fif.rx.is_some() {
+        if self.term.job.is_some()
+            || self.index_rx.is_some()
+            || self.fif.rx.is_some()
+            || self.git.busy.is_some()
+            || self.git.status_rx.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        // Git-status af en toe vernieuwen, ook als er niets gebeurt
+        if self.root.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(5));
         }
     }
 
