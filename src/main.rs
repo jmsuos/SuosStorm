@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(deprecated)]
 
+mod debug;
 mod edit;
 mod git;
 mod highlight;
@@ -155,6 +156,12 @@ struct Persist {
     lsp_cmds: HashMap<String, String>,
     /// Ingebouwde XML/HTML-controle
     markup_check: bool,
+    /// Breakpoints: (bestand, regel 1-gebaseerd)
+    breakpoints: Vec<(PathBuf, usize)>,
+    debug_port: u16,
+    debug_remote: bool,
+    debug_first_line: bool,
+    debug_maps: Vec<debug::PathMap>,
 }
 
 impl Default for Persist {
@@ -175,6 +182,11 @@ impl Default for Persist {
             lsp_enabled: true,
             lsp_cmds: HashMap::new(),
             markup_check: true,
+            breakpoints: Vec::new(),
+            debug_port: 9003,
+            debug_remote: false,
+            debug_first_line: false,
+            debug_maps: Vec::new(),
         }
     }
 }
@@ -240,6 +252,15 @@ enum Action {
     GitRefresh,
     GitNewBranch,
     GitInit,
+    DebugFile,
+    DebugListen,
+    DebugResume,
+    DebugStepOver,
+    DebugStepInto,
+    DebugStepOut,
+    DebugStop,
+    ToggleBreakpoint,
+    ToggleDebug,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -254,7 +275,9 @@ const ALL_ACTIONS: &[Action] = &[
     Action::Shortcuts, Action::About, Action::GotoDefinition, Action::QuickDoc,
     Action::NextProblem, Action::PrevProblem, Action::ToggleProblems, Action::RestartLsp,
     Action::ToggleGit, Action::GitCommit, Action::GitPush, Action::GitPull, Action::GitRefresh,
-    Action::GitNewBranch, Action::GitInit,
+    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugListen,
+    Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
+    Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug,
 ];
 
 impl Action {
@@ -311,6 +334,15 @@ impl Action {
             Action::GitRefresh => "Git: status vernieuwen",
             Action::GitNewBranch => "Git: nieuwe branch…",
             Action::GitInit => "Git: repository aanmaken",
+            Action::DebugFile => "Huidig bestand debuggen (Xdebug)",
+            Action::DebugListen => "Luisteren naar PHP-debugverbindingen aan/uit",
+            Action::DebugResume => "Debug: hervatten",
+            Action::DebugStepOver => "Debug: stap over",
+            Action::DebugStepInto => "Debug: stap in",
+            Action::DebugStepOut => "Debug: stap uit",
+            Action::DebugStop => "Debug: stoppen",
+            Action::ToggleBreakpoint => "Breakpoint aan/uit",
+            Action::ToggleDebug => "Debugpaneel",
         }
     }
 
@@ -357,6 +389,14 @@ impl Action {
             Action::GitCommit => "Ctrl+K",
             Action::GitPush => "Ctrl+Shift+K",
             Action::GitPull => "Ctrl+T",
+            Action::DebugFile => "Shift+F9",
+            Action::DebugResume => "F9",
+            Action::DebugStepOver => "F8",
+            Action::DebugStepInto => "F7",
+            Action::DebugStepOut => "Shift+F8",
+            Action::DebugStop => "Ctrl+F2",
+            Action::ToggleBreakpoint => "Ctrl+F8 / klik in kantlijn",
+            Action::ToggleDebug => "Alt+5",
             _ => "",
         }
     }
@@ -509,6 +549,7 @@ enum Bottom {
     Find,
     Problems,
     Git,
+    Debug,
 }
 
 #[derive(Clone)]
@@ -660,6 +701,12 @@ struct SuosStorm {
     lsp_comp: Option<LspComp>,
     hover: Hover,
     git: GitState,
+    dbg: debug::Debugger,
+    dbg_eval: String,
+    /// uitgeklapte variabelen (fullname)
+    dbg_open: HashSet<String>,
+    /// tijdstip waarop "debuggen" een script startte (voor de melding als Xdebug niet verbindt)
+    dbg_run: Option<Instant>,
 }
 
 // ───────────────────────────── Hulpfuncties ─────────────────────────────
@@ -885,6 +932,59 @@ fn paint_cross(p: &egui::Painter, c: Pos2, col: Color32) {
     p.line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
 }
 
+fn value_color(v: &debug::Var) -> Color32 {
+    match v.typ.as_str() {
+        "string" => STRING,
+        "int" | "float" => NUMBER,
+        "bool" | "null" | "uninitialized" => KEYWORD,
+        "array" | "object" => TYPE,
+        _ => TEXT,
+    }
+}
+
+/// Eén variabele (met uitklapbare kinderen) in het debugpaneel.
+fn var_tree(ui: &mut egui::Ui, v: &debug::Var, depth: usize, open: &mut HashSet<String>, expand: &mut Vec<String>) {
+    let is_open = open.contains(&v.fullname);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0 + depth as f32 * 16.0);
+        if v.has_children {
+            let r = ui.add(egui::Label::new(RichText::new(if is_open { "▾" } else { "▸" }).color(TEXT_DIM)).sense(Sense::click()));
+            if r.clicked() {
+                if is_open {
+                    open.remove(&v.fullname);
+                } else {
+                    open.insert(v.fullname.clone());
+                    if v.children.len() < v.numchildren {
+                        expand.push(v.fullname.clone());
+                    }
+                }
+            }
+        } else {
+            ui.add_space(12.0);
+        }
+        ui.label(RichText::new(&v.name).monospace().color(VARIABLE));
+        ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+        let r = ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
+        if v.typ == "string" && v.value.len() > 60 {
+            r.on_hover_text(&v.value);
+        }
+        if !v.typ.is_empty() && v.typ != "object" {
+            ui.label(RichText::new(&v.typ).small().color(TEXT_DIM));
+        }
+    });
+    if is_open {
+        for c in &v.children {
+            var_tree(ui, c, depth + 1, open, expand);
+        }
+        if v.children.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(34.0 + depth as f32 * 16.0);
+                ui.spinner();
+            });
+        }
+    }
+}
+
 /// Golflijn (zoals in PhpStorm) van x0 tot x1 op hoogte y.
 fn paint_squiggle(p: &egui::Painter, x0: f32, x1: f32, y: f32, col: Color32) {
     let step = 2.0;
@@ -1071,6 +1171,10 @@ impl SuosStorm {
             lsp_comp: None,
             hover: Hover::default(),
             git: GitState::default(),
+            dbg: debug::Debugger::new(Self::repaint_fn(&cc.egui_ctx)),
+            dbg_eval: String::new(),
+            dbg_open: HashSet::new(),
+            dbg_run: None,
         };
         app.lsp.enabled = app.persist.lsp_enabled;
         app.lsp.overrides = app.persist.lsp_cmds.clone();
@@ -1440,6 +1544,10 @@ impl SuosStorm {
             Action::ZoomReset => self.persist.font_size = 14.0,
             Action::RunFile => self.run_current(ctx),
             Action::StopRun => {
+                if self.dbg.session() {
+                    self.dbg.stop();
+                    self.set_status("Debugsessie gestopt", false);
+                }
                 if let Some(j) = &self.term.job {
                     j.kill();
                     self.term.lines.push(("Proces gestopt.".into(), TLine::Info));
@@ -1532,6 +1640,15 @@ impl SuosStorm {
                     self.set_status("Geen git-repository", true);
                 }
             }
+            Action::DebugFile
+            | Action::DebugListen
+            | Action::DebugResume
+            | Action::DebugStepOver
+            | Action::DebugStepInto
+            | Action::DebugStepOut
+            | Action::DebugStop
+            | Action::ToggleBreakpoint
+            | Action::ToggleDebug => self.debug_action(ctx, a),
             Action::GitInit => {
                 if let Some(r) = self.root.clone() {
                     let (tx, rx) = channel();
@@ -1546,6 +1663,339 @@ impl SuosStorm {
                     self.set_status("Open eerst een projectmap", true);
                 }
             }
+        }
+    }
+
+    // ─────────── Debugger (Xdebug) ───────────
+
+    fn debug_action(&mut self, ctx: &egui::Context, a: Action) {
+        match a {
+            Action::DebugFile => self.debug_file(ctx),
+            Action::DebugListen => {
+                if self.dbg.listening() {
+                    self.dbg.stop_listening();
+                    self.set_status("Luisteren naar debugverbindingen uitgeschakeld", false);
+                } else {
+                    self.sync_debug_settings();
+                    match self.dbg.listen() {
+                        Ok(()) => self.set_status(format!("Luistert naar Xdebug op poort {}", self.dbg.port), false),
+                        Err(e) => self.set_status(format!("Debugger: {e}"), true),
+                    }
+                }
+            }
+            Action::DebugResume => self.dbg.resume(),
+            Action::DebugStepOver => self.dbg.step_over(),
+            Action::DebugStepInto => self.dbg.step_into(),
+            Action::DebugStepOut => self.dbg.step_out(),
+            Action::DebugStop => {
+                self.dbg.stop();
+                if let Some(j) = &self.term.job {
+                    if self.dbg_run.is_some() {
+                        j.kill();
+                    }
+                }
+            }
+            Action::ToggleBreakpoint => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    if let Some(p) = t.path.clone() {
+                        let c = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+                        let line = edit::line_col(&t.text, c).0 + 1;
+                        self.toggle_breakpoint(&p, line);
+                    }
+                }
+            }
+            Action::ToggleDebug => self.toggle_bottom(Bottom::Debug),
+            _ => {}
+        }
+    }
+
+    fn sync_debug_settings(&mut self) {
+        if !self.dbg.listening() {
+            self.dbg.port = self.persist.debug_port;
+            self.dbg.allow_remote = self.persist.debug_remote;
+        }
+        self.dbg.maps = self.persist.debug_maps.clone();
+        self.dbg.stop_at_first_line = self.persist.debug_first_line;
+    }
+
+    fn toggle_breakpoint(&mut self, path: &Path, line: usize) {
+        let k = git::path_key(path);
+        if let Some(i) = self.persist.breakpoints.iter().position(|(p, l)| *l == line && git::path_key(p) == k) {
+            self.persist.breakpoints.remove(i);
+            self.dbg.remove_breakpoint(path, line);
+        } else {
+            self.persist.breakpoints.push((path.to_path_buf(), line));
+            self.dbg.set_breakpoint(path, line);
+        }
+    }
+
+    fn debug_file(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else {
+            self.set_status("Geen bestand om te debuggen", true);
+            return;
+        };
+        let Some(path) = t.path.clone() else { return };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if !matches!(ext.as_str(), "php" | "phtml" | "inc") {
+            self.set_status("Debuggen werkt (nog) alleen voor PHP-bestanden met Xdebug", true);
+            return;
+        }
+        if lsp::find_program("php").is_none() {
+            self.set_status("PHP niet gevonden in PATH — installeer PHP met de Xdebug-extensie", true);
+            return;
+        }
+        if self.tabs[self.active].dirty && !self.save_tab(self.active, false) {
+            return;
+        }
+        self.sync_debug_settings();
+        if let Err(e) = self.dbg.listen() {
+            self.set_status(format!("Debugger: {e}"), true);
+            return;
+        }
+        if let Some(j) = &self.term.job {
+            j.kill();
+            self.term.job = None;
+        }
+        if let Some(parent) = path.parent() {
+            self.term.cwd = parent.to_path_buf();
+        }
+        self.dbg.connected_once = false;
+        self.dbg_run = Some(Instant::now());
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Debug;
+        let cmd = debug::php_debug_command("php", &path, self.dbg.port);
+        self.term_run(cmd, ctx);
+    }
+
+    fn handle_debug(&mut self, ctx: &egui::Context) {
+        self.sync_debug_settings();
+        let bps = self.persist.breakpoints.clone();
+        for ev in self.dbg.poll(&bps) {
+            match ev {
+                debug::Event::Notice(t, e) => self.set_status(t, e),
+                debug::Event::Output(s) => {
+                    for l in s.lines() {
+                        self.term.lines.push((l.to_string(), TLine::Out));
+                    }
+                }
+                debug::Event::Paused => {
+                    if let debug::State::Break(p, l) = self.dbg.state.clone() {
+                        self.dbg_open.clear();
+                        self.show_debug_line(&p, l);
+                        self.persist.show_bottom = true;
+                        self.bottom = Bottom::Debug;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+                debug::Event::Ended => {
+                    self.set_status("Debugsessie beëindigd", false);
+                }
+            }
+        }
+        // Script gestart om te debuggen, maar Xdebug heeft nooit verbinding gemaakt?
+        if let Some(t) = self.dbg_run {
+            if self.dbg.connected_once {
+                if self.term.job.is_none() && !self.dbg.session() {
+                    self.dbg_run = None;
+                }
+            } else if self.term.job.is_none() && t.elapsed() > Duration::from_millis(300) {
+                self.dbg_run = None;
+                self.set_status(
+                    "Xdebug maakte geen verbinding. Staat de Xdebug-extensie aan? Controleer met 'php -v' (zie het Debug-paneel).",
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Opent het bestand en springt naar de regel waar de debugger staat.
+    fn show_debug_line(&mut self, path: &Path, line1: usize) {
+        if !path.is_file() {
+            self.set_status(format!("Bestand niet gevonden: {} — stel een padkoppeling in (Instellingen → Debugger)", path.display()), true);
+            return;
+        }
+        self.open_file(path, Some((line1.saturating_sub(1), 0)));
+    }
+
+    fn debug_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut act: Option<Action> = None;
+        // ── werkbalk
+        egui::Frame::none().inner_margin(Margin::symmetric(6.0, 3.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (txt, col) = match &self.dbg.state {
+                    debug::State::Off => ("Uit".to_string(), TEXT_DIM),
+                    debug::State::Listening => (format!("Luistert op poort {}", self.dbg.port), INFO),
+                    debug::State::Running => ("Script draait…".to_string(), OK),
+                    debug::State::Break(p, l) => (
+                        format!("Gepauzeerd: {}:{l}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        WARN,
+                    ),
+                };
+                ui.label(RichText::new("●").color(col));
+                ui.label(RichText::new(txt).color(TEXT));
+                ui.add_space(12.0);
+                let paused = self.dbg.paused();
+                let b = |ui: &mut egui::Ui, on: bool, label: &str, tip: &str| ui.add_enabled(on, egui::Button::new(label).small()).on_hover_text(tip).clicked();
+                if b(ui, paused, "▶ Hervatten", "F9") {
+                    act = Some(Action::DebugResume);
+                }
+                if b(ui, paused, "Stap over", "F8") {
+                    act = Some(Action::DebugStepOver);
+                }
+                if b(ui, paused, "Stap in", "F7") {
+                    act = Some(Action::DebugStepInto);
+                }
+                if b(ui, paused, "Stap uit", "Shift+F8") {
+                    act = Some(Action::DebugStepOut);
+                }
+                if b(ui, self.dbg.session(), "■ Stop", "Ctrl+F2") {
+                    act = Some(Action::DebugStop);
+                }
+                ui.separator();
+                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP-bestand met Xdebug uitvoeren") {
+                    act = Some(Action::DebugFile);
+                }
+                let listen_lbl = if self.dbg.listening() { "Stop met luisteren" } else { "Luisteren" };
+                if b(ui, true, listen_lbl, "Wacht op verbindingen van Xdebug (bijv. vanuit de browser of Docker)") {
+                    act = Some(Action::DebugListen);
+                }
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let n = self.persist.breakpoints.len();
+                    if n > 0 && ui.small_button(format!("Breakpoints wissen ({n})")).clicked() {
+                        for (p, l) in std::mem::take(&mut self.persist.breakpoints) {
+                            self.dbg.remove_breakpoint(&p, l);
+                        }
+                    }
+                });
+            });
+        });
+        ui.separator();
+        if !self.dbg.session() {
+            egui::ScrollArea::vertical().id_source("dbg_help").show(ui, |ui| {
+                ui.add_space(4.0);
+                let dim = |s: &str| RichText::new(s.to_string()).color(TEXT_DIM);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(dim("Zet breakpoints door in de kantlijn te klikken (of Ctrl+F8). Start daarna met 'Bestand debuggen' (Shift+F9) of klik 'Luisteren' en open je pagina in de browser."));
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Xdebug instellen (php.ini):").color(TEXT));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "zend_extension=xdebug\nxdebug.mode=debug\nxdebug.client_port={}\nxdebug.start_with_request=trigger",
+                            self.persist.debug_port
+                        ))
+                        .monospace()
+                        .color(STRING),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(dim("In de browser: voeg ?XDEBUG_TRIGGER=1 aan de URL toe of gebruik een Xdebug-helperextensie. Bij Docker: xdebug.client_host=host.docker.internal, zet 'Verbindingen van buitenaf' aan en stel een padkoppeling in (Instellingen → Debugger)."));
+                });
+                if !self.dbg.output.is_empty() {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    for o in &self.dbg.output {
+                        ui.label(RichText::new(o).monospace().color(TEXT));
+                    }
+                }
+            });
+        } else {
+            let avail = ui.available_size();
+            let mut frame_sel: Option<usize> = None;
+            let mut goto: Option<(PathBuf, usize)> = None;
+            let mut expand: Vec<String> = Vec::new();
+            ui.horizontal_top(|ui| {
+                // ── frames
+                let fw = (avail.x * 0.28).clamp(200.0, 420.0);
+                ui.allocate_ui_with_layout(vec2(fw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(fw);
+                    ui.label(RichText::new("  Frames").small().color(TEXT_DIM));
+                    egui::ScrollArea::vertical().id_source("dbg_frames").auto_shrink([false, false]).show(ui, |ui| {
+                        for f in &self.dbg.stack {
+                            let sel = f.level == self.dbg.frame;
+                            let name = f.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let txt = RichText::new(format!("{}  {name}:{}", f.func, f.line)).color(if sel { Color32::WHITE } else { TEXT });
+                            let r = ui.selectable_label(sel, txt).on_hover_text(f.file.display().to_string());
+                            if r.clicked() {
+                                frame_sel = Some(f.level);
+                                goto = Some((f.file.clone(), f.line));
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                // ── variabelen
+                let vw = (avail.x - fw) * 0.55;
+                ui.allocate_ui_with_layout(vec2(vw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(vw);
+                    ui.label(RichText::new("  Variabelen").small().color(TEXT_DIM));
+                    egui::ScrollArea::both().id_source("dbg_vars").auto_shrink([false, false]).show(ui, |ui| {
+                        if self.dbg.vars.is_empty() && self.dbg.paused() {
+                            ui.label(RichText::new("  (geen variabelen)").color(TEXT_DIM));
+                        }
+                        let vars = self.dbg.vars.clone();
+                        for v in &vars {
+                            var_tree(ui, v, 0, &mut self.dbg_open, &mut expand);
+                        }
+                    });
+                });
+                ui.separator();
+                // ── evalueren + uitvoer
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Evalueren").small().color(TEXT_DIM));
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.dbg_eval)
+                            .hint_text("expressie, bijv. $user->naam")
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let e = self.dbg_eval.clone();
+                        self.dbg.eval(&e);
+                        r.request_focus();
+                    }
+                    egui::ScrollArea::vertical().id_source("dbg_eval").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                        for (e, res) in &self.dbg.evals {
+                            ui.label(RichText::new(format!("» {e}")).monospace().color(TEXT_DIM));
+                            match res {
+                                Ok(v) => {
+                                    ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
+                                }
+                                Err(m) => {
+                                    ui.label(RichText::new(m).monospace().color(ERR));
+                                }
+                            }
+                        }
+                        if !self.dbg.output.is_empty() {
+                            ui.separator();
+                            ui.label(RichText::new("Uitvoer").small().color(TEXT_DIM));
+                            ui.label(RichText::new(self.dbg.output.concat()).monospace().color(TEXT));
+                        }
+                    });
+                });
+            });
+            if let Some(l) = frame_sel {
+                self.dbg.select_frame(l);
+                self.dbg_open.clear();
+            }
+            if let Some((p, l)) = goto {
+                self.show_debug_line(&p, l);
+            }
+            for f in expand {
+                self.dbg.expand(&f);
+            }
+        }
+        if let Some(a) = act {
+            self.debug_action(&ctx, a);
         }
     }
 
@@ -2870,7 +3320,21 @@ impl SuosStorm {
         }
 
         // Globaal (meest specifieke combinaties eerst)
-        let a = if k(cs, Key::K) {
+        let a = if k(Modifiers::SHIFT, Key::F9) {
+            Some(Action::DebugFile)
+        } else if k(Modifiers::SHIFT, Key::F8) {
+            Some(Action::DebugStepOut)
+        } else if k(ctrl, Key::F8) {
+            Some(Action::ToggleBreakpoint)
+        } else if k(Modifiers::NONE, Key::F9) {
+            Some(Action::DebugResume)
+        } else if k(Modifiers::NONE, Key::F8) {
+            Some(Action::DebugStepOver)
+        } else if k(Modifiers::NONE, Key::F7) {
+            Some(Action::DebugStepInto)
+        } else if k(alt, Key::Num5) {
+            Some(Action::ToggleDebug)
+        } else if k(cs, Key::K) {
             Some(Action::GitPush)
         } else if k(cs, Key::F) {
             Some(Action::FindInFiles)
@@ -3112,6 +3576,7 @@ impl SuosStorm {
                                 Some(Action::ToggleTerminal),
                                 Some(Action::ToggleProblems),
                                 Some(Action::ToggleGit),
+                                Some(Action::ToggleDebug),
                                 None,
                                 Some(Action::ZoomIn),
                                 Some(Action::ZoomOut),
@@ -3140,7 +3605,21 @@ impl SuosStorm {
                     ui.menu_button("Uitvoeren", |ui| {
                         self.menu_items(
                             ui,
-                            &[Some(Action::RunFile), Some(Action::StopRun), None, Some(Action::PhpServer)],
+                            &[
+                                Some(Action::RunFile),
+                                Some(Action::StopRun),
+                                None,
+                                Some(Action::DebugFile),
+                                Some(Action::DebugListen),
+                                Some(Action::ToggleBreakpoint),
+                                None,
+                                Some(Action::DebugResume),
+                                Some(Action::DebugStepOver),
+                                Some(Action::DebugStepInto),
+                                Some(Action::DebugStepOut),
+                                None,
+                                Some(Action::PhpServer),
+                            ],
                         );
                     });
                     ui.menu_button("Help", |ui| {
@@ -3652,6 +4131,14 @@ impl SuosStorm {
                         let ng = self.git.status.files.len();
                         let gl = if ng > 0 { format!("Git ({ng})") } else { "Git".into() };
                         ui.selectable_value(&mut self.bottom, Bottom::Git, gl);
+                        let dl = if self.dbg.paused() {
+                            RichText::new("Debug ●").color(WARN)
+                        } else if self.dbg.session() {
+                            RichText::new("Debug ●").color(OK)
+                        } else {
+                            RichText::new("Debug")
+                        };
+                        ui.selectable_value(&mut self.bottom, Bottom::Debug, dl);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("×").on_hover_text("Verbergen").clicked() {
                                 self.persist.show_bottom = false;
@@ -3672,6 +4159,7 @@ impl SuosStorm {
                     Bottom::Find => self.fif_ui(ui),
                     Bottom::Problems => self.problems_ui(ui),
                     Bottom::Git => self.git_ui(ui),
+                    Bottom::Debug => self.debug_ui(ui),
                 }
             });
     }
@@ -4597,7 +5085,34 @@ impl SuosStorm {
             .map(|g| g.1.iter().copied().collect())
             .unwrap_or_default();
         let ctrl_down = ctx.input(|i| i.modifiers.command);
-        let mut hovered: Option<(usize, usize, usize, Pos2)> = None; // (regel, utf16-kolom, woordbegin, pointer)
+        // (regel, utf16-kolom, woordbegin, pointer, woord)
+        let mut hovered: Option<(usize, usize, usize, Pos2, String)> = None;
+        // Debugger: breakpoints en uitvoeringsregel in dit bestand (0-gebaseerd)
+        let tab_key = self.tabs[idx].path.as_deref().map(git::path_key);
+        let bp_lines: HashSet<usize> = match &tab_key {
+            Some(k) => self
+                .persist
+                .breakpoints
+                .iter()
+                .filter(|(p, _)| git::path_key(p) == *k)
+                .map(|(_, l)| l.saturating_sub(1))
+                .collect(),
+            None => HashSet::new(),
+        };
+        let exec_line: Option<(usize, bool)> = match (&self.dbg.state, &tab_key) {
+            (debug::State::Break(p, l), Some(k)) => {
+                let f = self.dbg.stack.get(self.dbg.frame).filter(|_| self.dbg.frame > 0);
+                match f {
+                    Some(fr) if git::path_key(&fr.file) == *k => Some((fr.line.saturating_sub(1), false)),
+                    Some(_) => None,
+                    None if git::path_key(p) == *k => Some((l.saturating_sub(1), true)),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+        let mut gutter_click: Option<f32> = None;
+        let mut toggle_bp: Option<usize> = None;
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -4609,7 +5124,7 @@ impl SuosStorm {
         }
         let lines = edit::line_count(&tab.text);
         let digits = lines.to_string().len().max(3);
-        let gutter_w = digits as f32 * cw + 26.0;
+        let gutter_w = digits as f32 * cw + 40.0;
         let lang = if tab.text.len() > 3_000_000 { Lang::Plain } else { tab.lang };
         let read_only = tab.read_only;
         let ro_owned = if read_only { tab.text.clone() } else { String::new() };
@@ -4641,10 +5156,17 @@ impl SuosStorm {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let bg_idx = ui.painter().add(Shape::Noop);
-                    let (_space, _) = ui.allocate_exact_size(
+                    let exec_idx = ui.painter().add(Shape::Noop);
+                    let (_space, gresp) = ui.allocate_exact_size(
                         vec2(gutter_w, rows as f32 * row_h + 2.0 * margin_y),
-                        Sense::hover(),
+                        Sense::click(),
                     );
+                    if gresp.clicked() {
+                        gutter_click = gresp.interact_pointer_pos().map(|p| p.y);
+                    }
+                    if gresp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                     let te = if read_only {
                         egui::TextEdit::multiline(&mut ro_view)
                     } else {
@@ -4680,6 +5202,27 @@ impl SuosStorm {
                             pos2(clip.right().max(gpos.x + row.rect.max.x), y + row.rect.height()),
                         );
                         ui.painter().set(bg_idx, Shape::rect_filled(r, 0.0, CUR_LINE));
+                    }
+                    // regel waar de debugger staat
+                    if let Some((el, top)) = exec_line {
+                        if let Some(row) = galley.rows.get(el) {
+                            let y = gpos.y + row.rect.min.y;
+                            let r = Rect::from_min_max(
+                                pos2(clip.left(), y),
+                                pos2(clip.right().max(gpos.x + row.rect.max.x), y + row.rect.height()),
+                            );
+                            let c = if top { Color32::from_rgb(0x2D, 0x4B, 0x73) } else { Color32::from_rgb(0x3A, 0x3F, 0x4E) };
+                            ui.painter().set(exec_idx, Shape::rect_filled(r, 0.0, c));
+                        }
+                    }
+                    // klik in de kantlijn → breakpoint
+                    if let Some(cy) = gutter_click {
+                        let ry = cy - gpos.y;
+                        toggle_bp = galley
+                            .rows
+                            .iter()
+                            .position(|r| ry >= r.rect.min.y && ry < r.rect.max.y)
+                            .or_else(|| (ry >= 0.0).then(|| galley.rows.len().saturating_sub(1)));
                     }
 
                     // bijpassende haakjes
@@ -4752,7 +5295,8 @@ impl SuosStorm {
                                         we += 1;
                                     }
                                     let col16: usize = row.glyphs[..k].iter().map(|g| g.chr.len_utf16()).sum();
-                                    hovered = Some((line, col16, ws, p));
+                                    let word: String = row.glyphs[ws..we.max(ws)].iter().map(|g| g.chr).collect();
+                                    hovered = Some((line, col16, ws, p, word));
                                     if ctrl_down && we > ws {
                                         let x0 = gpos.x + row.glyphs[ws].pos.x;
                                         let x1 = gpos.x + row.glyphs.get(we).map(|g| g.pos.x).unwrap_or(row.rect.max.x);
@@ -4797,6 +5341,21 @@ impl SuosStorm {
                             _ if i == cur_line => GUTTER_ACTIVE,
                             _ => GUTTER_TEXT,
                         };
+                        let cy = y + row.rect.height() / 2.0;
+                        if bp_lines.contains(&i) {
+                            painter.circle_filled(pos2(gutter.left() + 10.0, cy), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
+                        }
+                        if let Some((el, top)) = exec_line {
+                            if el == i {
+                                let x = gutter.left() + 5.0;
+                                let c = if top { Color32::from_rgb(0xF2, 0xC5, 0x5C) } else { TEXT_DIM };
+                                painter.add(Shape::convex_polygon(
+                                    vec![pos2(x, cy - 5.0), pos2(x + 6.0, cy - 5.0), pos2(x + 11.0, cy), pos2(x + 6.0, cy + 5.0), pos2(x, cy + 5.0)],
+                                    c,
+                                    Stroke::new(1.0, Color32::from_black_alpha(120)),
+                                ));
+                            }
+                        }
                         match gmarks.get(&i) {
                             Some(git::Mark::Added) | Some(git::Mark::Modified) => {
                                 let c = if gmarks.get(&i) == Some(&git::Mark::Added) { GIT_ADDED } else { GIT_MODIFIED };
@@ -4850,6 +5409,11 @@ impl SuosStorm {
             }
         }
 
+        // Klik in de kantlijn → breakpoint aan/uit
+        if let (Some(l), Some(p)) = (toggle_bp, self.tabs[idx].path.clone()) {
+            self.toggle_breakpoint(&p, l + 1);
+        }
+
         // Ctrl+klik → ga naar definitie
         if clicked && ctrl_down {
             if let Some(s) = new_sel {
@@ -4866,8 +5430,9 @@ impl SuosStorm {
             self.hover = Hover { seq: self.hover.seq, ..Default::default() };
         }
         if !self.hover.quick {
-            match hovered {
-                Some((line, col16, ws, _)) if !pointer_busy => {
+            match &hovered {
+                Some((line, col16, ws, _, word)) if !pointer_busy => {
+                    let (line, col16, ws) = (*line, *col16, *ws);
                     let key = (uid, line, ws);
                     if self.hover.key != Some(key) {
                         self.hover = Hover {
@@ -4883,6 +5448,10 @@ impl SuosStorm {
                         ctx.request_repaint_after(Duration::from_secs_f64(0.5 - waited + 0.01));
                     } else if !self.hover.sent {
                         self.hover.sent = true;
+                        // Debugger gepauzeerd: waarde van de variabele ophalen
+                        if self.dbg.paused() && word.starts_with('$') && word.len() > 1 {
+                            self.dbg.hover_eval(word);
+                        }
                         if let Some(p) = self.tabs[idx].path.clone() {
                             if self.lsp.has_doc(&p) {
                                 self.lsp_sync(Some(idx));
@@ -4899,7 +5468,18 @@ impl SuosStorm {
                 }
             }
         }
-        let tip_pos = if self.hover.quick { caret.map(|c| c + vec2(0.0, 4.0)) } else { hovered.map(|h| h.3 + vec2(14.0, 18.0)) };
+        let tip_pos = if self.hover.quick { caret.map(|c| c + vec2(0.0, 4.0)) } else { hovered.as_ref().map(|h| h.3 + vec2(14.0, 18.0)) };
+        // waarde uit de debugger voor het woord onder de muis
+        let dbg_val: Option<debug::Var> = match (&hovered, &self.dbg.hover) {
+            (Some(h), Some((name, Some(v)))) if self.dbg.paused() && h.4 == *name => {
+                let mut v = v.clone();
+                if v.name.is_empty() {
+                    v.name = name.clone();
+                }
+                Some(v)
+            }
+            _ => None,
+        };
         if let (Some(tp), Some(key)) = (tip_pos, self.hover.key) {
             let ready = self.hover.quick || now - self.hover.since >= 0.5;
             if ready && key.0 == uid && self.completion.is_none() {
@@ -4917,7 +5497,7 @@ impl SuosStorm {
                         .collect()
                 };
                 let doc = self.hover.text.clone().filter(|t| !t.trim().is_empty());
-                if !here.is_empty() || doc.is_some() {
+                if !here.is_empty() || doc.is_some() || dbg_val.is_some() {
                     egui::Area::new(Id::new("suos_hover"))
                         .order(egui::Order::Tooltip)
                         .fixed_pos(tp)
@@ -4928,6 +5508,24 @@ impl SuosStorm {
                                 .inner_margin(Margin::same(8.0))
                                 .show(ui, |ui| {
                                     ui.set_max_width(560.0);
+                                    if let Some(v) = &dbg_val {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(RichText::new(&v.name).monospace().color(VARIABLE));
+                                            ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+                                            ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
+                                        });
+                                        for c in v.children.iter().take(20) {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(14.0);
+                                                ui.label(RichText::new(&c.name).monospace().color(VARIABLE));
+                                                ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+                                                ui.label(RichText::new(c.summary()).monospace().color(value_color(c)));
+                                            });
+                                        }
+                                        if !here.is_empty() || doc.is_some() {
+                                            ui.separator();
+                                        }
+                                    }
                                     hover_contents(ui, &here, doc.as_deref());
                                 });
                         });
@@ -5438,6 +6036,46 @@ impl SuosStorm {
                             ui.end_row();
                         }
                     });
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.label(RichText::new("Debugger (PHP / Xdebug)").strong().color(Color32::WHITE));
+                    egui::Grid::new("dbg_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                        ui.label("Poort");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.persist.debug_port).clamp_range(1024..=65535));
+                            ui.label(RichText::new("Xdebug 3: 9003").small().color(TEXT_DIM));
+                        });
+                        ui.end_row();
+                        ui.label("Verbindingen");
+                        ui.checkbox(&mut self.persist.debug_remote, "Ook van buitenaf (Docker, VM) — luistert op 0.0.0.0");
+                        ui.end_row();
+                        ui.label("Starten");
+                        ui.checkbox(&mut self.persist.debug_first_line, "Pauzeren op de eerste regel");
+                        ui.end_row();
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Padkoppelingen (pad op de server → lokale map)").small().color(TEXT_DIM));
+                    let mut remove: Option<usize> = None;
+                    for (i, m) in self.persist.debug_maps.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut m.remote).hint_text("/var/www/html").desired_width(200.0));
+                            ui.label("→");
+                            ui.add(egui::TextEdit::singleline(&mut m.local).hint_text(r"C:\projecten\site").desired_width(240.0));
+                            if ui.small_button("×").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = remove {
+                        self.persist.debug_maps.remove(i);
+                    }
+                    if ui.small_button("+ Koppeling toevoegen").clicked() {
+                        let local = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
+                        self.persist.debug_maps.push(debug::PathMap { remote: "/var/www/html".into(), local });
+                    }
+                    if self.dbg.listening() && (self.dbg.port != self.persist.debug_port || self.dbg.allow_remote != self.persist.debug_remote) {
+                        ui.label(RichText::new("Zet 'Luisteren' uit en weer aan om de nieuwe poort te gebruiken.").small().color(WARN));
+                    }
                     if let Some(cmd) = install {
                         self.persist.show_bottom = true;
                         self.bottom = Bottom::Terminal;
@@ -5565,6 +6203,7 @@ impl eframe::App for SuosStorm {
         }
         self.handle_lsp(ctx);
         self.poll_git(ctx);
+        self.handle_debug(ctx);
         if !self.tabs.is_empty() {
             let a = self.active.min(self.tabs.len() - 1);
             // ingebouwde controle voor alle tabs (alleen opnieuw als de tekst veranderde)
