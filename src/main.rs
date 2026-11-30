@@ -5140,6 +5140,11 @@ impl SuosStorm {
                     return;
                 }
                 self.tabbar_ui(ui);
+                // De tabbalk kan zojuist het laatste tabblad hebben gesloten.
+                if self.tabs.is_empty() {
+                    ui.ctx().request_repaint();
+                    return;
+                }
                 if self.find.open {
                     self.findbar_ui(ui);
                 }
@@ -5510,6 +5515,9 @@ impl SuosStorm {
         };
         let focus_req = std::mem::take(&mut self.focus_editor);
         let font_key = self.persist.font_size.to_bits();
+        if self.tabs.is_empty() {
+            return;
+        }
         if self.active >= self.tabs.len() {
             self.active = 0;
         }
