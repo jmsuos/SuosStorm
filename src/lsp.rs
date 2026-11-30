@@ -131,6 +131,19 @@ pub fn split_cmd(s: &str) -> Vec<String> {
     out
 }
 
+/// Zoekt `typescript/lib/tsserver.js` bij een geïnstalleerde typescript-language-server:
+/// lokaal (`node_modules/.bin/x.cmd` → `node_modules/typescript`) of globaal
+/// (`%APPDATA%\npm\x.cmd` → `%APPDATA%\npm\node_modules\typescript`).
+pub fn find_tsserver(server_exe: &Path) -> Option<PathBuf> {
+    let bin = server_exe.parent()?;
+    let cands = [
+        bin.parent().map(|nm| nm.join("typescript").join("lib").join("tsserver.js")),
+        Some(bin.join("node_modules").join("typescript").join("lib").join("tsserver.js")),
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm").join("node_modules").join("typescript").join("lib").join("tsserver.js")),
+    ];
+    cands.into_iter().flatten().find(|p| p.is_file())
+}
+
 /// Zoekt een programma in PATH (met PATHEXT op Windows, zodat `.cmd`-shims van npm werken).
 pub fn find_program(name: &str) -> Option<PathBuf> {
     let p = Path::new(name);
@@ -345,6 +358,10 @@ pub enum Reply {
     Completion { uid: u64, seq: u64, items: Vec<CItem> },
     Hover { uid: u64, seq: u64, text: String },
     Definition { uid: u64, locs: Vec<Location> },
+    /// Hernoemen: per bestand de bewerkingen
+    Rename { files: Vec<(PathBuf, Vec<TextEdit>)>, skipped: usize },
+    /// Opmaken: bewerkingen voor document `uid` zoals het was op `rev`
+    Format { uid: u64, rev: u64, save: bool, edits: Vec<TextEdit> },
     Notice { text: String, error: bool },
     Diagnostics,
 }
@@ -362,6 +379,8 @@ enum Pending {
     Completion { uid: u64, seq: u64 },
     Hover { uid: u64, seq: u64 },
     Definition { uid: u64 },
+    Rename,
+    Format { uid: u64, rev: u64, save: bool },
 }
 
 enum Incoming {
@@ -377,6 +396,9 @@ struct Server {
     queue: Vec<Value>,
     docs: HashMap<String, i64>,
     triggers: Vec<String>,
+    can_format: bool,
+    can_range_format: bool,
+    can_rename: bool,
 }
 
 impl Server {
@@ -408,6 +430,8 @@ impl Server {
 pub struct Lsp {
     pub enabled: bool,
     pub overrides: HashMap<String, String>,
+    /// licentiesleutel voor Intelephense Premium (leeg = gratis versie)
+    pub intelephense_key: String,
     root: Option<PathBuf>,
     servers: HashMap<&'static str, Server>,
     pub failed: HashMap<&'static str, String>,
@@ -417,6 +441,8 @@ pub struct Lsp {
     /// genormaliseerde URI → (pad, diagnostiek)
     pub diags: HashMap<String, (PathBuf, Vec<Diag>)>,
     pub log: Vec<String>,
+    /// antwoorden die binnenkwamen tijdens `format_sync` en bij de volgende `poll` worden geleverd
+    stash: Vec<Reply>,
     repaint: Repaint,
 }
 
@@ -426,6 +452,7 @@ impl Lsp {
         Lsp {
             enabled: true,
             overrides: HashMap::new(),
+            intelephense_key: String::new(),
             root: None,
             servers: HashMap::new(),
             failed: HashMap::new(),
@@ -434,6 +461,7 @@ impl Lsp {
             pending: HashMap::new(),
             diags: HashMap::new(),
             log: Vec::new(),
+            stash: Vec::new(),
             repaint,
         }
     }
@@ -585,6 +613,9 @@ impl Lsp {
             queue: Vec::new(),
             docs: HashMap::new(),
             triggers: Vec::new(),
+            can_format: false,
+            can_range_format: false,
+            can_rename: false,
         };
         let root_uri = self.root.as_deref().map(path_to_uri);
         let folders = match (&self.root, &root_uri) {
@@ -594,6 +625,20 @@ impl Lsp {
             }]),
             _ => Value::Null,
         };
+        let mut init_opts = json!({
+            "provideFormatter": true,
+            "storagePath": std::env::temp_dir().join("suosstorm-lsp").display().to_string(),
+        });
+        // typescript-language-server: tsserver naast de server zelf zoeken (lokale of globale npm-installatie)
+        if key == "ts" {
+            if let Some(ts) = find_tsserver(&exe) {
+                init_opts["tsserver"] = json!({"path": ts.display().to_string()});
+            }
+        }
+        // Intelephense Premium (o.a. hernoemen)
+        if key == "php" && !self.intelephense_key.trim().is_empty() {
+            init_opts["licenceKey"] = json!(self.intelephense_key.trim());
+        }
         let init = json!({
             "jsonrpc": "2.0",
             "id": 0,
@@ -604,13 +649,10 @@ impl Lsp {
                 "rootUri": root_uri,
                 "rootPath": self.root.as_ref().map(|r| r.display().to_string()),
                 "workspaceFolders": folders,
-                "initializationOptions": {
-                    "provideFormatter": false,
-                    "storagePath": std::env::temp_dir().join("suosstorm-lsp").display().to_string(),
-                },
+                "initializationOptions": init_opts,
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-16"]},
-                    "workspace": {"configuration": true, "workspaceFolders": true},
+                    "workspace": {"configuration": true, "workspaceFolders": true, "workspaceEdit": {"documentChanges": true}},
                     "textDocument": {
                         "synchronization": {"didSave": true, "dynamicRegistration": false},
                         "completion": {
@@ -624,6 +666,9 @@ impl Lsp {
                         },
                         "hover": {"contentFormat": ["markdown", "plaintext"]},
                         "definition": {"linkSupport": true},
+                        "rename": {"prepareSupport": false},
+                        "formatting": {"dynamicRegistration": false},
+                        "rangeFormatting": {"dynamicRegistration": false},
                         "publishDiagnostics": {"relatedInformation": false}
                     },
                     "window": {"workDoneProgress": false}
@@ -751,10 +796,92 @@ impl Lsp {
         true
     }
 
+    /// (opmaken, selectie opmaken, hernoemen) volgens de server van dit bestand.
+    pub fn caps(&self, path: &Path) -> (bool, bool, bool) {
+        if !self.has_doc(path) {
+            return (false, false, false);
+        }
+        server_for(path)
+            .and_then(|(k, _)| self.servers.get(k))
+            .map(|s| (s.can_format, s.can_range_format, s.can_rename))
+            .unwrap_or((false, false, false))
+    }
+
+    pub fn rename(&mut self, path: &Path, pos: (usize, usize), new_name: &str) -> bool {
+        let Some((key, mut params)) = self.doc_pos(path, pos) else { return false };
+        params["newName"] = json!(new_name);
+        self.request(key, "textDocument/rename", params, Pending::Rename);
+        true
+    }
+
+    /// Hele document (`range` = None) of een selectie opmaken.
+    #[allow(clippy::too_many_arguments)]
+    pub fn format(
+        &mut self,
+        path: &Path,
+        range: Option<((usize, usize), (usize, usize))>,
+        tab_size: usize,
+        spaces: bool,
+        uid: u64,
+        rev: u64,
+        save: bool,
+    ) -> bool {
+        let Some((key, _)) = server_for(path) else { return false };
+        if !self.has_doc(path) {
+            return false;
+        }
+        let uri = path_to_uri(path);
+        let opts = json!({"tabSize": tab_size, "insertSpaces": spaces, "trimTrailingWhitespace": true, "insertFinalNewline": true});
+        let (method, params) = match range {
+            Some((a, b)) => (
+                "textDocument/rangeFormatting",
+                json!({"textDocument": {"uri": uri}, "options": opts,
+                       "range": {"start": {"line": a.0, "character": a.1}, "end": {"line": b.0, "character": b.1}}}),
+            ),
+            None => ("textDocument/formatting", json!({"textDocument": {"uri": uri}, "options": opts})),
+        };
+        self.request(key, method, params, Pending::Format { uid, rev, save });
+        true
+    }
+
+    /// Document opmaken en op het antwoord wachten (maximaal `timeout`), voor
+    /// "opmaken bij opslaan". Andere berichten worden bewaard voor de volgende `poll`.
+    pub fn format_sync(&mut self, path: &Path, tab_size: usize, spaces: bool, uid: u64, rev: u64, timeout: std::time::Duration) -> Option<Vec<TextEdit>> {
+        if !self.format(path, None, tab_size, spaces, uid, rev, true) {
+            return None;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let left = deadline.checked_duration_since(std::time::Instant::now())?;
+            match self.rx.recv_timeout(left) {
+                Ok((key, Incoming::Msg(v))) => {
+                    let mut out = Vec::new();
+                    self.handle(key, v, &mut out);
+                    for r in out {
+                        match r {
+                            Reply::Format { uid: u, save: true, edits, .. } if u == uid => return Some(edits),
+                            Reply::Notice { ref text, .. } if text.starts_with("Opmaken mislukt") => {
+                                self.stash.push(r);
+                                return None;
+                            }
+                            other => self.stash.push(other),
+                        }
+                    }
+                }
+                Ok((key, m @ Incoming::Exited(_))) => {
+                    // later normaal verwerken
+                    let _ = self.tx.send((key, m));
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     // ─────────── Berichten verwerken ───────────
 
     pub fn poll(&mut self) -> Vec<Reply> {
-        let mut out = Vec::new();
+        let mut out = std::mem::take(&mut self.stash);
         while let Ok((key, m)) = self.rx.try_recv() {
             match m {
                 Incoming::Exited(tail) => {
@@ -787,6 +914,11 @@ impl Lsp {
                 if let Some(err) = v.get("error") {
                     let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("?");
                     self.logln(format!("[{key}] fout: {msg}"));
+                    match &p {
+                        Pending::Rename => out.push(Reply::Notice { text: format!("Hernoemen niet mogelijk: {msg}"), error: true }),
+                        Pending::Format { .. } => out.push(Reply::Notice { text: format!("Opmaken mislukt: {msg}"), error: true }),
+                        _ => {}
+                    }
                     if matches!(p, Pending::Init) {
                         self.failed.insert(key, format!("initialisatie mislukt: {msg}"));
                         if let Some(s) = self.servers.remove(key) {
@@ -804,6 +936,10 @@ impl Lsp {
                             .and_then(|t| t.as_array())
                             .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
                             .unwrap_or_default();
+                        let cap = |name: &str| res.pointer(&format!("/capabilities/{name}")).map(|v| !v.is_null() && v != &Value::Bool(false)).unwrap_or(false);
+                        s.can_format = cap("documentFormattingProvider");
+                        s.can_range_format = cap("documentRangeFormattingProvider");
+                        s.can_rename = cap("renameProvider");
                         s.ready = true;
                         s.write(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
                         for m in std::mem::take(&mut s.queue) {
@@ -821,6 +957,13 @@ impl Lsp {
                     }
                     Pending::Definition { uid } => {
                         out.push(Reply::Definition { uid, locs: parse_locations(&res) });
+                    }
+                    Pending::Rename => {
+                        let (files, skipped) = parse_workspace_edit(&res);
+                        out.push(Reply::Rename { files, skipped });
+                    }
+                    Pending::Format { uid, rev, save } => {
+                        out.push(Reply::Format { uid, rev, save, edits: parse_edits(&res) });
                     }
                 }
             }
@@ -1032,6 +1175,86 @@ fn parse_hover(res: &Value) -> String {
     res.get("contents").map(part).unwrap_or_default().trim().to_string()
 }
 
+pub fn parse_edits(v: &Value) -> Vec<TextEdit> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let (s, en) = range_of(e.get("range")?)?;
+                    Some(TextEdit { start: s, end: en, text: e.get("newText")?.as_str()?.to_string() })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// WorkspaceEdit → per bestand de tekstbewerkingen. Bestandsoperaties (aanmaken,
+/// hernoemen, verwijderen) worden overgeslagen en geteld.
+pub fn parse_workspace_edit(v: &Value) -> (Vec<(PathBuf, Vec<TextEdit>)>, usize) {
+    let mut out: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
+    let mut skipped = 0;
+    let mut add = |uri: &str, edits: Vec<TextEdit>| {
+        if let Some(p) = uri_to_path(uri) {
+            match out.iter_mut().find(|x| x.0 == p) {
+                Some(x) => x.1.extend(edits),
+                None => out.push((p, edits)),
+            }
+        }
+    };
+    if let Some(dc) = v.get("documentChanges").and_then(|d| d.as_array()) {
+        for c in dc {
+            match (c.pointer("/textDocument/uri").and_then(|u| u.as_str()), c.get("edits")) {
+                (Some(uri), Some(e)) => add(uri, parse_edits(e)),
+                _ => skipped += 1,
+            }
+        }
+    } else if let Some(ch) = v.get("changes").and_then(|c| c.as_object()) {
+        for (uri, e) in ch {
+            add(uri, parse_edits(e));
+        }
+    }
+    (out, skipped)
+}
+
+/// Snelle omrekening van LSP-posities (regel, UTF-16-kolom) naar tekenindexen voor één tekst.
+pub struct PosMap {
+    /// per regel: (tekenindex van het begin, de regel zelf)
+    lines: Vec<(usize, String)>,
+}
+
+impl PosMap {
+    pub fn new(text: &str) -> PosMap {
+        let mut lines = Vec::new();
+        let mut ci = 0;
+        for l in text.split('\n') {
+            lines.push((ci, l.to_string()));
+            ci += l.chars().count() + 1;
+        }
+        PosMap { lines }
+    }
+
+    pub fn to_char(&self, (line, col16): (usize, usize)) -> usize {
+        let Some((start, l)) = self.lines.get(line) else {
+            return self.lines.last().map(|(s, l)| s + l.chars().count()).unwrap_or(0);
+        };
+        let mut c16 = 0;
+        let mut n = 0;
+        for ch in l.chars() {
+            if c16 >= col16 {
+                break;
+            }
+            c16 += ch.len_utf16();
+            n += 1;
+        }
+        start + n
+    }
+
+    /// LSP-bewerkingen → (begin, eind, tekst) als tekenindexen, voor `edit::apply_edits`.
+    pub fn edits(&self, edits: &[TextEdit]) -> Vec<(usize, usize, String)> {
+        edits.iter().map(|e| (self.to_char(e.start), self.to_char(e.end), e.text.clone())).collect()
+    }
+}
+
 fn parse_locations(res: &Value) -> Vec<Location> {
     let one = |v: &Value| -> Option<Location> {
         let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
@@ -1201,6 +1424,7 @@ mod tests {
         let cases: Vec<(&str, &str, &str, (usize, usize))> = vec![
             ("css", "a.css", "a { colr: red; }\nb { co }\n", (1, 6)),
             ("php", "a.php", "<?php\nfunction hallo(int $x): int { return $x; }\nhal\n$y = ;\nhallo(1);\n", (2, 3)),
+            ("ts", "a.ts", "const z = 1;\nfunction hallo(x: number) {  return x; }\nhal\nlet y: number = 'tekst';\nhallo(1);\n", (2, 3)),
         ];
         let mut ran = 0;
         for (key, file, text, pos) in cases {
@@ -1231,7 +1455,9 @@ mod tests {
                 }
                 thread::sleep(std::time::Duration::from_millis(50));
             }
-            let items = got_items.expect("geen aanvulantwoord");
+            let Some(items) = got_items else {
+                panic!("[{key}] geen aanvulantwoord; status {:?}; log:\n{}", l.state(key), l.log.join("\n"));
+            };
             println!("[{key}] {} suggesties, bijv. {:?}", items.len(), items.iter().take(5).map(|i| &i.label).collect::<Vec<_>>());
             println!("[{key}] diagnostiek: {:?}", l.diags_for(&p).iter().map(|d| (&d.message, d.line, d.severity)).collect::<Vec<_>>());
             assert!(!items.is_empty());
@@ -1259,6 +1485,44 @@ mod tests {
                 assert_eq!(d[0].line, 1);
                 assert_eq!(git_key(&d[0].path), git_key(&p));
             }
+            // hernoemen: hallo → groet (definitie + aanroep); Intelephense doet dit alleen met licentie
+            if key != "css" && !l.caps(&p).2 {
+                println!("[{key}] server biedt geen hernoemen aan (overgeslagen)");
+            } else if key != "css" {
+                l.rename(&p, (1, 10), "groet");
+                let t = std::time::Instant::now();
+                let mut ren = None;
+                while t.elapsed() < std::time::Duration::from_secs(10) && ren.is_none() {
+                    for r in l.poll() {
+                        match r {
+                            Reply::Rename { files, .. } => ren = Some(files),
+                            Reply::Notice { text, .. } => println!("melding: {text}"),
+                            _ => {}
+                        }
+                    }
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let files = ren.expect("geen antwoord op hernoemen");
+                println!("[{key}] hernoemen: {files:?}");
+                let mut txt = text.to_string();
+                let e = PosMap::new(&txt).edits(&files[0].1);
+                crate::edit::apply_edits(&mut txt, &e, 0);
+                assert!(txt.contains("function groet(") && txt.contains("groet(1);"), "{txt}");
+            }
+            if l.caps(&p).0 {
+                // opmaken (synchroon, zoals bij "opmaken bij opslaan")
+                let edits = l.format_sync(&p, 4, true, 1, 1, std::time::Duration::from_secs(10)).expect("geen antwoord op opmaken");
+                let mut txt = text.to_string();
+                let e = PosMap::new(&txt).edits(&edits);
+                crate::edit::apply_edits(&mut txt, &e, 0);
+                println!("[{key}] opgemaakt:\n{txt}");
+                // Intelephense maakt bewust niets op zolang het bestand een syntaxfout bevat (zoals hier)
+                if key != "php" {
+                    assert!(!edits.is_empty(), "opmaken gaf geen wijzigingen");
+                }
+            } else {
+                panic!("[{key}] server ondersteunt geen opmaken");
+            }
             l.shutdown_all();
         }
         assert!(ran > 0, "zet SUOS_LSP_CSS en/of SUOS_LSP_PHP");
@@ -1267,6 +1531,35 @@ mod tests {
         fn git_key(p: &Path) -> String {
             p.to_string_lossy().to_lowercase()
         }
+    }
+
+    #[test]
+    fn workspace_edits() {
+        let v = json!({"documentChanges": [
+            {"textDocument": {"uri": "file:///c%3A/p/a.php", "version": 3},
+             "edits": [{"range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 7}}, "newText": "nieuw"}]},
+            {"kind": "rename", "oldUri": "file:///c:/p/x.php", "newUri": "file:///c:/p/y.php"}
+        ]});
+        let (files, skipped) = parse_workspace_edit(&v);
+        assert_eq!(skipped, 1);
+        assert_eq!(files[0].0, PathBuf::from(r"C:\p\a.php"));
+        assert_eq!(files[0].1[0].text, "nieuw");
+        let v = json!({"changes": {"file:///c:/p/b.js": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}, "newText": "y"}]}});
+        assert_eq!(parse_workspace_edit(&v).0.len(), 1);
+
+        let pm = PosMap::new("ab\n😀cd\n");
+        assert_eq!(pm.to_char((1, 0)), 3);
+        assert_eq!(pm.to_char((1, 2)), 4); // na de emoji
+        assert_eq!(pm.to_char((1, 99)), 6);
+        assert_eq!(pm.to_char((9, 0)), 7);
+        let mut t = String::from("let oud = 1;\nprint(oud);\n");
+        let pm = PosMap::new(&t);
+        let e = pm.edits(&[
+            TextEdit { start: (0, 4), end: (0, 7), text: "nieuw".into() },
+            TextEdit { start: (1, 6), end: (1, 9), text: "nieuw".into() },
+        ]);
+        crate::edit::apply_edits(&mut t, &e, 0);
+        assert_eq!(t, "let nieuw = 1;\nprint(nieuw);\n");
     }
 
     #[test]
