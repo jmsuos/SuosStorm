@@ -299,6 +299,31 @@ pub fn find_all(s: &str, q: &str, case: bool) -> Vec<(usize, usize)> {
     }
 }
 
+/// Past meerdere niet-overlappende bewerkingen toe (tekenbereiken in de oorspronkelijke
+/// tekst). Geeft de nieuwe positie van teken-index `track` terug.
+pub fn apply_edits(s: &mut String, edits: &[(usize, usize, String)], track: usize) -> usize {
+    let mut v: Vec<&(usize, usize, String)> = edits.iter().collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut pos = track;
+    let mut last_start = usize::MAX;
+    for (a, b, t) in v {
+        let (a, b) = (*a.min(b), *a.max(b));
+        if b > last_start {
+            continue; // overlapt met een eerder toegepaste bewerking
+        }
+        last_start = a;
+        let (ba, bb) = (byte_at(s, a), byte_at(s, b));
+        s.replace_range(ba..bb, t);
+        let n = t.chars().count();
+        if track >= b {
+            pos = pos + n - (b - a);
+        } else if track > a {
+            pos = a + n;
+        }
+    }
+    pos
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -423,5 +448,17 @@ mod tests {
         assert_eq!(find_all("Aa aA", "aa", false), vec![(0, 2), (3, 5)]);
         assert_eq!(find_all("Aa aA", "aa", true), vec![]);
         assert_eq!(find_all("éa ÉA", "a", false), vec![(2, 3), (6, 7)]);
+    }
+
+    #[test]
+    fn multi_edits() {
+        let mut s = String::from("<?php\n$x = new Foo\n");
+        // hoofdbewerking: "Foo" → "FooBar()", extra: use-regel na <?php
+        let p = apply_edits(&mut s, &[(15, 18, "FooBar()".into()), (5, 5, "\nuse A\\FooBar;".into())], 18);
+        assert_eq!(s, "<?php\nuse A\\FooBar;\n$x = new FooBar()\n");
+        assert_eq!(p, 18 + 5 + 14);
+        let mut s = String::from("abc");
+        assert_eq!(apply_edits(&mut s, &[(1, 2, "XYZ".into())], 3), 5);
+        assert_eq!(s, "aXYZc");
     }
 }

@@ -135,7 +135,16 @@ mod tests {
                 break;
             }
         }
-        assert!(got.contains(&Msg::Out("hallo".into())));
+        // cmd.exe neemt de spatie voor && mee in de echo-uitvoer
+        let got: Vec<Msg> = got
+            .into_iter()
+            .map(|m| match m {
+                Msg::Out(s) => Msg::Out(s.trim_end().to_string()),
+                Msg::Err(s) => Msg::Err(s.trim_end().to_string()),
+                d => d,
+            })
+            .collect();
+        assert!(got.contains(&Msg::Out("hallo".into())), "{got:?}");
         assert!(got.contains(&Msg::Err("fout".into())));
         assert_eq!(got.last(), Some(&Msg::Done(Some(0))));
     }
