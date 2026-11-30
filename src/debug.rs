@@ -396,7 +396,9 @@ pub struct Debugger {
     /// (lokaal pad-sleutel, regel) → breakpoint-id bij Xdebug
     bp_ids: HashMap<(String, usize), String>,
     pub connected_once: bool,
-    repaint: Repaint,
+    pub(crate) repaint: Repaint,
+    /// actieve Node.js-sessie (Chrome DevTools Protocol), zie `cdp.rs`
+    pub(crate) node: Option<crate::cdp::NodeConn>,
 }
 
 fn key(p: &Path) -> String {
@@ -433,6 +435,7 @@ impl Debugger {
             bp_ids: HashMap::new(),
             connected_once: false,
             repaint,
+            node: None,
         }
     }
 
@@ -441,7 +444,7 @@ impl Debugger {
     }
 
     pub fn session(&self) -> bool {
-        self.conn.is_some()
+        self.conn.is_some() || self.node.is_some()
     }
 
     pub fn paused(&self) -> bool {
@@ -515,24 +518,36 @@ impl Debugger {
     // ─────────── Bediening ───────────
 
     pub fn resume(&mut self) {
+        if self.node.is_some() {
+            return if self.paused() { self.node_cmd("Debugger.resume") };
+        }
         if self.paused() {
             self.state = State::Running;
             self.send("run", "", Cmd::Continue);
         }
     }
     pub fn step_over(&mut self) {
+        if self.node.is_some() {
+            return if self.paused() { self.node_cmd("Debugger.stepOver") };
+        }
         if self.paused() {
             self.state = State::Running;
             self.send("step_over", "", Cmd::Continue);
         }
     }
     pub fn step_into(&mut self) {
+        if self.node.is_some() {
+            return if self.paused() { self.node_cmd("Debugger.stepInto") };
+        }
         if self.paused() {
             self.state = State::Running;
             self.send("step_into", "", Cmd::Continue);
         }
     }
     pub fn step_out(&mut self) {
+        if self.node.is_some() {
+            return if self.paused() { self.node_cmd("Debugger.stepOut") };
+        }
         if self.paused() {
             self.state = State::Running;
             self.send("step_out", "", Cmd::Continue);
@@ -540,6 +555,11 @@ impl Debugger {
     }
     /// Script afbreken.
     pub fn stop(&mut self) {
+        if self.node.is_some() {
+            // verbinding sluiten; het Node-proces zelf wordt door de terminal gestopt
+            self.node_end();
+            return;
+        }
         if self.session() {
             self.send("stop", "", Cmd::Other);
             // Xdebug sluit de verbinding zelf; zeker weten:
@@ -554,6 +574,9 @@ impl Debugger {
         if self.paused() && level < self.stack.len() {
             self.frame = level;
             self.vars.clear();
+            if self.node.is_some() {
+                return self.node_load_scopes(level);
+            }
             self.send("context_get", &format!("-d {level} -c 0"), Cmd::Context(level));
         }
     }
@@ -561,6 +584,9 @@ impl Debugger {
     /// Kinderen van een array/object ophalen.
     pub fn expand(&mut self, fullname: &str) {
         if self.paused() {
+            if self.node.is_some() {
+                return self.node_expand(fullname);
+            }
             let args = format!("-d {} -n {}", self.frame, Self::quote(fullname));
             self.send("property_get", &args, Cmd::Property(fullname.to_string()));
         }
@@ -568,6 +594,9 @@ impl Debugger {
 
     pub fn eval(&mut self, expr: &str) {
         if self.paused() && !expr.trim().is_empty() {
+            if self.node.is_some() {
+                return self.node_eval(expr, false);
+            }
             let args = format!("-- {}", b64_encode(expr.as_bytes()));
             self.send("eval", &args, Cmd::Eval(expr.to_string()));
         }
@@ -577,12 +606,18 @@ impl Debugger {
     pub fn hover_eval(&mut self, name: &str) {
         if self.paused() && self.hover.as_ref().map(|h| h.0 != name).unwrap_or(true) {
             self.hover = Some((name.to_string(), None));
+            if self.node.is_some() {
+                return self.node_eval(name, true);
+            }
             let args = format!("-d {} -n {}", self.frame, Self::quote(name));
             self.send("property_get", &args, Cmd::HoverEval(name.to_string()));
         }
     }
 
     pub fn set_breakpoint(&mut self, path: &Path, line: usize) {
+        if self.node.is_some() {
+            return self.node_set_breakpoint(path, line);
+        }
         if !self.session() {
             return;
         }
@@ -592,6 +627,9 @@ impl Debugger {
     }
 
     pub fn remove_breakpoint(&mut self, path: &Path, line: usize) {
+        if self.node.is_some() {
+            return self.node_remove_breakpoint(path, line);
+        }
         if let Some(id) = self.bp_ids.remove(&(key(path), line)) {
             self.send("breakpoint_remove", &format!("-d {id}"), Cmd::Other);
         }
@@ -613,6 +651,7 @@ impl Debugger {
     /// die bij een nieuwe verbinding worden doorgegeven.
     pub fn poll(&mut self, breakpoints: &[(PathBuf, usize)]) -> Vec<Event> {
         let mut out = Vec::new();
+        self.node_poll(breakpoints, &mut out);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Incoming::ListenError(e) => {
@@ -794,7 +833,7 @@ impl Drop for Debugger {
     }
 }
 
-fn replace_children(vars: &mut [Var], full: &str, children: Vec<Var>) -> bool {
+pub(crate) fn replace_children(vars: &mut [Var], full: &str, children: Vec<Var>) -> bool {
     for v in vars.iter_mut() {
         if v.fullname == full {
             v.children = children;

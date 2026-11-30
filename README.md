@@ -3,7 +3,7 @@
 Een lichtgewicht, native code-IDE voor Windows, geschreven in Rust en geïnspireerd op PhpStorm.
 Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL via [egui](https://github.com/emilk/egui).
 
-![icoon](assets/suosstorm.png)
+<p align="center"><img src="assets/SuosStorm_full.png" alt="SuosStorm" width="480"></p>
 
 ## Functies
 
@@ -11,6 +11,9 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 |---|---|
 | **Projectboom** | Map openen, bestanden en mappen aanmaken, hernoemen en verwijderen, pad kopiëren, tonen in Verkenner, terminal hier openen. `vendor`, `node_modules` en dergelijke worden gedimd en niet geïndexeerd. |
 | **Editor** | Tabbladen, regelnummers, huidige-regelmarkering, bijpassende haakjes, slim inspringen bij Enter, Tab/Shift+Tab, regel dupliceren/verwijderen, commentaar aan/uit, ongedaan maken. Behoudt CRLF/LF en BOM. |
+| **Hernoemen** | `Shift+F6`: via de taalserver in alle bestanden (open tabs in de editor, de rest op schijf). Zonder taalserver binnen het huidige bestand, buiten strings en commentaar. Voor PHP is hernoemen een functie van Intelephense Premium (licentiesleutel in *Instellingen*). |
+| **Code opmaken** | `Ctrl+Alt+L` via de taalserver, voor het hele bestand of alleen de selectie. Optioneel *opmaken bij opslaan*. Zonder formatter wordt alleen witruimte opgeschoond. |
+| **Code folding** | Pijltjes in de kantlijn (klik om in of uit te klappen), `Ctrl+Shift+-` / `Ctrl+Shift+=` voor het blok bij de cursor, `Ctrl+Alt+-` / `Ctrl+Alt+=` voor alles. Werkt op accolades, HTML-tags, commentaar, inspringing (Python/YAML) en Markdown-koppen. |
 | **Syntax highlighting** | PHP (inclusief gemengd met HTML), JavaScript, TypeScript, HTML/Vue/Twig (met `<script>`/`<style>`), CSS/SCSS, Rust, Python, JSON, SQL, Markdown, YAML, TOML/INI, Shell/Batch/Dockerfile, C-familie (C/C++/Java/C#/Go/Kotlin). Eigen highlighter, geen dependencies. |
 | **Structuur** | Klassen, interfaces, traits, enums, functies en methodes (PHP/JS/TS/Rust/Python/C), CSS-selectors en Markdown-koppen. Klik om te springen. |
 | **Overal zoeken** | `Shift Shift`: fuzzy bestanden, `>` acties, `@` symbolen, `:regel[:kolom]`. |
@@ -19,7 +22,7 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Taalservers (LSP)** | Slimme aanvulling, foutcontrole (golflijnen, kantlijn, paneel *Problemen*), documentatie bij hover of `Ctrl+Q` en ga-naar-definitie (`Ctrl+B` / `Ctrl+klik`). PHP (Intelephense), JavaScript/TypeScript, HTML/XHTML, CSS/SCSS/Less, JSON, Python (Pyright), XML (LemMinX) en Rust (rust-analyzer). Installeren en instellen via *Instellingen → Taalservers*. |
 | **Foutcontrole zonder server** | Ingebouwde controle voor XML/XHTML/SVG (well-formedness, entiteiten, attributen) en HTML (niet-gesloten of verkeerd geneste tags, dubbele attributen). |
 | **Git** | Gewijzigde bestanden gekleurd in de projectboom, wijzigingsmarkeringen in de kantlijn, paneel *Git* met verschillen, commit (en push), pull, push, terugdraaien, branches wisselen en aanmaken (statusbalk). |
-| **Debugger (PHP)** | Via Xdebug: breakpoints (klik in de kantlijn of `Ctrl+F8`), *Bestand debuggen* (`Shift+F9`) of *Luisteren* voor verzoeken uit de browser of Docker, stappen (`F7` / `F8` / `Shift+F8`), hervatten (`F9`), call stack, variabelen (uitklapbaar), expressies evalueren en de waarde van een variabele bij hover. Padkoppelingen voor servers en containers. |
+| **Debugger (PHP en Node.js)** | PHP via Xdebug, JavaScript via de Node.js-inspector. Breakpoints (klik in de kantlijn of `Ctrl+F8`), *Bestand debuggen* (`Shift+F9`, voor .php en .js), *Luisteren* voor PHP-verzoeken uit de browser of Docker, *Node koppelen* voor een proces dat met `node --inspect` draait, stappen (`F7` / `F8` / `Shift+F8`), hervatten (`F9`), call stack, variabelen (uitklapbaar), expressies evalueren en de waarde van een variabele bij hover. Padkoppelingen voor servers en containers. |
 | **Terminal** | Ingebouwd (cmd.exe), met geschiedenis (↑/↓), `cd` en stoppen. |
 | **Uitvoeren** | `Shift+F10` draait het huidige bestand (php, node, python, cargo, go, bat, ps1, html). Er is ook een *PHP-ontwikkelserver* (`php -S localhost:8000`). |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
@@ -63,6 +66,14 @@ xdebug.start_with_request=trigger
 
 `Shift+F9` debugt het huidige script direct. Voor webpagina's klik je *Luisteren* in het Debug-paneel en open je de pagina met `?XDEBUG_TRIGGER=1`. Controleer de installatie met `SUOS_PHP=php cargo test real_xdebug -- --ignored`.
 
+### JavaScript debuggen met Node.js
+
+`Shift+F9` in een `.js`-, `.mjs`- of `.cjs`-bestand start Node met `--inspect-brk` en koppelt de debugger. Voor een server of ander proces dat al draait: start het met `node --inspect app.js` en klik *Node koppelen* in het Debug-paneel (poort 9229, instelbaar). TypeScript wordt nog niet direct ondersteund; debug de gecompileerde JavaScript.
+
+### Huisstijl
+
+Het logo (`assets/SuosStorm_full.png`) staat op het welkomstscherm en in *Over SuosStorm*, het icoon (`assets/SuosStorm_icon.png`) in de taakbalk, de titelbalk, de menubalk en als icoon van de `.exe`. `build.rs` schaalt beide afbeeldingen bij het bouwen; vervang de bestanden en bouw opnieuw om de huisstijl aan te passen.
+
 ### Automatisch bouwen via GitHub
 
 Zet de map in een GitHub-repository. De workflow `.github/workflows/build-windows.yml` bouwt bij elke push een `suosstorm.exe` en zet die als download klaar bij de workflow-run (*Actions → run → Artifacts*).
@@ -91,6 +102,9 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Stap in / over / uit | `F7` / `F8` / `Shift+F8` |
 | Hervatten / stoppen | `F9` / `Ctrl+F2` |
 | Debugpaneel | `Alt+5` |
+| Hernoemen / code opmaken | `Shift+F6` / `Ctrl+Alt+L` |
+| Blok in- / uitklappen | `Ctrl+Shift+-` / `Ctrl+Shift+=` |
+| Alles in- / uitklappen | `Ctrl+Alt+-` / `Ctrl+Alt+=` |
 | Tab sluiten | `Ctrl+F4`, `Ctrl+W` |
 | Volgende / vorige tab | `Alt+→` / `Alt+←`, `Ctrl+Tab` |
 | Project / structuur / terminal | `Alt+1` / `Alt+7` / `Alt+F12` |
@@ -112,8 +126,11 @@ src/
   markup.rs     ingebouwde XML/HTML-foutcontrole
   git.rs        git-opdrachten, status ontleden, regel-diff voor de kantlijn
   debug.rs      PHP-debugger: DBGp-protocol (Xdebug), XML/base64, padkoppelingen
+  cdp.rs        Node.js-debugger: Chrome DevTools Protocol via WebSocket
+  fold.rs       code folding: inklapbare blokken per taal
+build.rs        huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maakt het .ico
 ```
 
 ## Wat (nog) niet
 
-SuosStorm is een lichte editor en geen volledige PhpStorm. Er is nog geen refactoring (hernoemen), code folding of automatische opmaak. De debugger ondersteunt alleen PHP (Xdebug); debuggen van JavaScript/Node of Python zit er nog niet in.
+SuosStorm is een lichte editor en geen volledige PhpStorm. Er zijn nog geen uitgebreide refactorings (zoals verplaatsen of methode extraheren); hernoemen en opmaken hangen af van de taalserver. De debugger ondersteunt PHP (Xdebug) en JavaScript (Node.js); TypeScript (bronkaarten), browser-JavaScript en Python zitten er nog niet in.

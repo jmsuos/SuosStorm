@@ -2,8 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(deprecated)]
 
+mod cdp;
 mod debug;
 mod edit;
+mod fold;
 mod git;
 mod highlight;
 mod lsp;
@@ -57,6 +59,9 @@ const ACCENT2: Color32 = Color32::from_rgb(0x9B, 0x6B, 0xFF);
 const ERR: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x68);
 const OK: Color32 = Color32::from_rgb(0x6A, 0xAB, 0x73);
 const WARN: Color32 = Color32::from_rgb(0xE0, 0xA8, 0x3E);
+/// Huisstijlkleuren uit het logo (paars "Storm", blauwe rand)
+const BRAND_PURPLE: Color32 = Color32::from_rgb(0xC8, 0x5C, 0xF5);
+const BRAND_BLUE: Color32 = Color32::from_rgb(0x3E, 0x8E, 0xF7);
 const INFO: Color32 = Color32::from_rgb(0x7A, 0xA7, 0xD6);
 const GIT_ADDED: Color32 = Color32::from_rgb(0x62, 0x96, 0x55);
 const GIT_MODIFIED: Color32 = Color32::from_rgb(0x68, 0x97, 0xBB);
@@ -162,6 +167,12 @@ struct Persist {
     debug_remote: bool,
     debug_first_line: bool,
     debug_maps: Vec<debug::PathMap>,
+    /// inspector-poort voor "Koppelen aan Node.js"
+    debug_node_port: u16,
+    /// code opmaken (via de taalserver) bij opslaan
+    format_on_save: bool,
+    /// licentiesleutel voor Intelephense Premium (o.a. hernoemen in PHP)
+    intelephense_key: String,
 }
 
 impl Default for Persist {
@@ -187,6 +198,9 @@ impl Default for Persist {
             debug_remote: false,
             debug_first_line: false,
             debug_maps: Vec::new(),
+            debug_node_port: 9229,
+            format_on_save: false,
+            intelephense_key: String::new(),
         }
     }
 }
@@ -253,6 +267,7 @@ enum Action {
     GitNewBranch,
     GitInit,
     DebugFile,
+    DebugAttachNode,
     DebugListen,
     DebugResume,
     DebugStepOver,
@@ -261,6 +276,12 @@ enum Action {
     DebugStop,
     ToggleBreakpoint,
     ToggleDebug,
+    RenameSymbol,
+    FormatCode,
+    FoldCollapse,
+    FoldExpand,
+    FoldCollapseAll,
+    FoldExpandAll,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -275,9 +296,11 @@ const ALL_ACTIONS: &[Action] = &[
     Action::Shortcuts, Action::About, Action::GotoDefinition, Action::QuickDoc,
     Action::NextProblem, Action::PrevProblem, Action::ToggleProblems, Action::RestartLsp,
     Action::ToggleGit, Action::GitCommit, Action::GitPush, Action::GitPull, Action::GitRefresh,
-    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugListen,
+    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
     Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
-    Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug,
+    Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug, Action::RenameSymbol,
+    Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
+    Action::FoldExpandAll,
 ];
 
 impl Action {
@@ -334,7 +357,8 @@ impl Action {
             Action::GitRefresh => "Git: status vernieuwen",
             Action::GitNewBranch => "Git: nieuwe branch…",
             Action::GitInit => "Git: repository aanmaken",
-            Action::DebugFile => "Huidig bestand debuggen (Xdebug)",
+            Action::DebugFile => "Huidig bestand debuggen (PHP / Node.js)",
+            Action::DebugAttachNode => "Koppelen aan Node.js-proces (--inspect)",
             Action::DebugListen => "Luisteren naar PHP-debugverbindingen aan/uit",
             Action::DebugResume => "Debug: hervatten",
             Action::DebugStepOver => "Debug: stap over",
@@ -343,6 +367,12 @@ impl Action {
             Action::DebugStop => "Debug: stoppen",
             Action::ToggleBreakpoint => "Breakpoint aan/uit",
             Action::ToggleDebug => "Debugpaneel",
+            Action::RenameSymbol => "Hernoemen…",
+            Action::FormatCode => "Code opmaken",
+            Action::FoldCollapse => "Blok inklappen",
+            Action::FoldExpand => "Blok uitklappen",
+            Action::FoldCollapseAll => "Alles inklappen",
+            Action::FoldExpandAll => "Alles uitklappen",
         }
     }
 
@@ -397,6 +427,12 @@ impl Action {
             Action::DebugStop => "Ctrl+F2",
             Action::ToggleBreakpoint => "Ctrl+F8 / klik in kantlijn",
             Action::ToggleDebug => "Alt+5",
+            Action::RenameSymbol => "Shift+F6",
+            Action::FormatCode => "Ctrl+Alt+L",
+            Action::FoldCollapse => "Ctrl+Shift+- / klik in kantlijn",
+            Action::FoldExpand => "Ctrl+Shift+=",
+            Action::FoldCollapseAll => "Ctrl+Alt+-",
+            Action::FoldExpandAll => "Ctrl+Alt+=",
             _ => "",
         }
     }
@@ -438,6 +474,10 @@ struct Tab {
     markup: Option<(u64, Vec<lsp::Diag>)>,
     /// git-markeringen in de kantlijn: (sleutel, markeringen)
     gitmarks: Option<(u64, Vec<(usize, git::Mark)>)>,
+    /// inklapbare bereiken: (rev, [(beginregel, laatste verborgen regel)])
+    folds: Option<(u64, Vec<(usize, usize)>)>,
+    /// ingeklapte beginregels
+    folded: Vec<usize>,
 }
 
 impl Tab {
@@ -462,6 +502,8 @@ impl Tab {
             lsp_sent: Instant::now(),
             markup: None,
             gitmarks: None,
+            folds: None,
+            folded: Vec::new(),
         }
     }
     fn title(&self) -> String {
@@ -649,6 +691,8 @@ enum Dialog {
     About,
     GitRollback { files: Vec<git::FileStatus> },
     NewBranch { name: String, focus: bool },
+    /// Symbool hernoemen: oude naam, nieuwe naam, positie (tekenindex), tab-uid
+    RenameSymbol { old: String, name: String, ci: usize, uid: u64, focus: bool },
 }
 
 enum TreeAct {
@@ -707,6 +751,7 @@ struct SuosStorm {
     dbg_open: HashSet<String>,
     /// tijdstip waarop "debuggen" een script startte (voor de melding als Xdebug niet verbindt)
     dbg_run: Option<Instant>,
+    brand: Brand,
 }
 
 // ───────────────────────────── Hulpfuncties ─────────────────────────────
@@ -724,24 +769,41 @@ fn set_sel(ctx: &egui::Context, id: Id, anchor: usize, cursor: usize) {
     st.store(ctx, id);
 }
 
-fn build_job(text: &str, lang: Lang, q: Option<&(String, bool)>, font: &FontId) -> LayoutJob {
+/// `hidden`: bytebereiken van ingeklapte regels; die krijgen regelhoogte 0 en zijn onzichtbaar.
+fn build_job(text: &str, lang: Lang, q: Option<&(String, bool)>, font: &FontId, hidden: &[(usize, usize)]) -> LayoutJob {
     let spans = highlight::highlight(text, lang);
     let marks = q.map(|(s, c)| edit::find_all(text, s, *c)).unwrap_or_default();
     let segs = highlight::segments(&spans, &marks);
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
+    let mut hi = 0;
     for (a, b, k, m) in segs {
-        job.append(
-            &text[a..b],
-            0.0,
-            TextFormat {
-                font_id: font.clone(),
-                color: kind_color(k),
-                background: if m { MARK_BG } else { Color32::TRANSPARENT },
-                italics: k == Kind::Comment,
-                ..Default::default()
-            },
-        );
+        let fmt = TextFormat {
+            font_id: font.clone(),
+            color: kind_color(k),
+            background: if m { MARK_BG } else { Color32::TRANSPARENT },
+            italics: k == Kind::Comment,
+            ..Default::default()
+        };
+        // segment opsplitsen langs de verborgen bereiken
+        let mut pos = a;
+        while pos < b {
+            while hi < hidden.len() && hidden[hi].1 <= pos {
+                hi += 1;
+            }
+            let (end, hide) = match hidden.get(hi) {
+                Some(&(hs, he)) if hs <= pos => (he.min(b), true),
+                Some(&(hs, _)) => (hs.min(b), false),
+                None => (b, false),
+            };
+            let f = if hide {
+                TextFormat { color: Color32::TRANSPARENT, background: Color32::TRANSPARENT, line_height: Some(0.0), ..fmt.clone() }
+            } else {
+                fmt.clone()
+            };
+            job.append(&text[pos..end], 0.0, f);
+            pos = end;
+        }
     }
     if job.sections.is_empty() {
         job.append("", 0.0, TextFormat { font_id: font.clone(), color: TEXT, ..Default::default() });
@@ -776,56 +838,56 @@ fn load_file(path: &Path) -> Result<Loaded, String> {
     Ok(Loaded { text, crlf, bom, read_only })
 }
 
-fn app_icon() -> egui::IconData {
-    let n: usize = 64;
-    let mut rgba = vec![0u8; n * n * 4];
-    let bolt = [
-        (38.0, 6.0), (15.0, 37.0), (30.0, 37.0), (24.0, 58.0), (49.0, 25.0), (34.0, 25.0),
-        (42.0, 6.0),
-    ];
-    let inside = |x: f32, y: f32| -> bool {
-        let mut c = false;
-        let mut j = bolt.len() - 1;
-        for i in 0..bolt.len() {
-            let (xi, yi) = bolt[i];
-            let (xj, yj) = bolt[j];
-            if ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-                c = !c;
-            }
-            j = i;
-        }
-        c
+// ───────────────────────────── Huisstijl ─────────────────────────────
+
+/// Door `build.rs` gemaakte afbeeldingen (uit assets/SuosStorm_icon.png en _full.png).
+const ICON256_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon256.png"));
+const ICON64_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon64.png"));
+const LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.png"));
+
+/// PNG → (breedte, hoogte, RGBA).
+fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::EXPAND);
+    let mut reader = dec.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        _ => return None,
     };
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let r = 13.0;
-            let cx = fx.clamp(r, n as f32 - r);
-            let cy = fy.clamp(r, n as f32 - r);
-            let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
-            let alpha = (r + 0.5 - d).clamp(0.0, 1.0);
-            if alpha <= 0.0 {
-                continue;
-            }
-            let t = (fx + fy) / (2.0 * n as f32);
-            let (mut cr, mut cg, mut cb) = (
-                0x2E as f32 + (0x8A - 0x2E) as f32 * t,
-                0x7B as f32 + (0x3F - 0x7B) as f32 * t,
-                0xFF as f32,
-            );
-            if inside(fx, fy) {
-                cr = 255.0;
-                cg = 255.0;
-                cb = 255.0;
-            }
-            let o = (y * n + x) * 4;
-            rgba[o] = cr as u8;
-            rgba[o + 1] = cg as u8;
-            rgba[o + 2] = cb as u8;
-            rgba[o + 3] = (alpha * 255.0) as u8;
-        }
+    Some((info.width, info.height, rgba))
+}
+
+/// Venster- en taakbalkicoon.
+fn app_icon() -> egui::IconData {
+    match decode_png(ICON256_PNG) {
+        Some((w, h, rgba)) => egui::IconData { rgba, width: w, height: h },
+        None => egui::IconData::default(),
     }
-    egui::IconData { rgba, width: n as u32, height: n as u32 }
+}
+
+fn load_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let (w, h, rgba) = decode_png(bytes)?;
+    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    Some(ctx.load_texture(name, img, opts))
+}
+
+/// Logo en klein icoon als textures (eenmalig geladen).
+struct Brand {
+    logo: Option<egui::TextureHandle>,
+    icon: Option<egui::TextureHandle>,
+}
+
+impl Brand {
+    fn load(ctx: &egui::Context) -> Brand {
+        Brand { logo: load_texture(ctx, "suos_logo", LOGO_PNG), icon: load_texture(ctx, "suos_icon", ICON64_PNG) }
+    }
 }
 
 fn setup_fonts(ctx: &egui::Context) {
@@ -1175,6 +1237,7 @@ impl SuosStorm {
             dbg_eval: String::new(),
             dbg_open: HashSet::new(),
             dbg_run: None,
+            brand: Brand::load(&cc.egui_ctx),
         };
         app.lsp.enabled = app.persist.lsp_enabled;
         app.lsp.overrides = app.persist.lsp_cmds.clone();
@@ -1328,6 +1391,21 @@ impl SuosStorm {
                     t.rev += 1;
                 }
                 None => return false,
+            }
+        }
+        // Opmaken bij opslaan (wacht kort op de taalserver; lukt dat niet, dan gewoon opslaan)
+        if self.persist.format_on_save && !self.tabs[idx].read_only {
+            if let Some(p) = self.tabs[idx].path.clone() {
+                if self.lsp.caps(&p).0 {
+                    self.lsp_sync(Some(idx));
+                    let (uid, rev) = (self.tabs[idx].uid, self.tabs[idx].rev);
+                    let (n, spaces) = (self.persist.indent, !self.persist.use_tabs);
+                    if let Some(edits) = self.lsp.format_sync(&p, n, spaces, uid, rev, Duration::from_millis(1500)) {
+                        if !edits.is_empty() {
+                            self.apply_format(uid, rev, edits);
+                        }
+                    }
+                }
             }
         }
         let t = &mut self.tabs[idx];
@@ -1641,6 +1719,7 @@ impl SuosStorm {
                 }
             }
             Action::DebugFile
+            | Action::DebugAttachNode
             | Action::DebugListen
             | Action::DebugResume
             | Action::DebugStepOver
@@ -1649,6 +1728,10 @@ impl SuosStorm {
             | Action::DebugStop
             | Action::ToggleBreakpoint
             | Action::ToggleDebug => self.debug_action(ctx, a),
+            Action::RenameSymbol => self.start_rename(ctx),
+            Action::FormatCode => self.format_code(ctx, false),
+            Action::FoldCollapse | Action::FoldExpand => self.fold_at_cursor(ctx, a == Action::FoldCollapse),
+            Action::FoldCollapseAll | Action::FoldExpandAll => self.fold_all(a == Action::FoldCollapseAll),
             Action::GitInit => {
                 if let Some(r) = self.root.clone() {
                     let (tx, rx) = channel();
@@ -1671,6 +1754,18 @@ impl SuosStorm {
     fn debug_action(&mut self, ctx: &egui::Context, a: Action) {
         match a {
             Action::DebugFile => self.debug_file(ctx),
+            Action::DebugAttachNode => {
+                if self.dbg.session() {
+                    self.set_status("Er loopt al een debugsessie — stop die eerst (Ctrl+F2)", true);
+                } else {
+                    let port = self.persist.debug_node_port;
+                    self.dbg.connected_once = false;
+                    self.dbg.attach_node(port, Duration::from_secs(3));
+                    self.persist.show_bottom = true;
+                    self.bottom = Bottom::Debug;
+                    self.set_status(format!("Koppelen aan Node.js op poort {port}…"), false);
+                }
+            }
             Action::DebugListen => {
                 if self.dbg.listening() {
                     self.dbg.stop_listening();
@@ -1736,21 +1831,39 @@ impl SuosStorm {
         };
         let Some(path) = t.path.clone() else { return };
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if !matches!(ext.as_str(), "php" | "phtml" | "inc") {
-            self.set_status("Debuggen werkt (nog) alleen voor PHP-bestanden met Xdebug", true);
+        let is_node = matches!(ext.as_str(), "js" | "mjs" | "cjs");
+        if !is_node && !matches!(ext.as_str(), "php" | "phtml" | "inc") {
+            let msg = if matches!(ext.as_str(), "ts" | "mts" | "cts" | "tsx") {
+                "TypeScript debuggen kan nog niet direct; debug de gecompileerde .js of koppel aan een Node-proces"
+            } else {
+                "Debuggen werkt voor PHP (Xdebug) en JavaScript (Node.js)"
+            };
+            self.set_status(msg, true);
             return;
         }
-        if lsp::find_program("php").is_none() {
-            self.set_status("PHP niet gevonden in PATH — installeer PHP met de Xdebug-extensie", true);
+        if self.dbg.session() {
+            self.set_status("Er loopt al een debugsessie — stop die eerst (Ctrl+F2)", true);
+            return;
+        }
+        let prog = if is_node { "node" } else { "php" };
+        if lsp::find_program(prog).is_none() {
+            let msg = if is_node {
+                "Node.js niet gevonden in PATH"
+            } else {
+                "PHP niet gevonden in PATH — installeer PHP met de Xdebug-extensie"
+            };
+            self.set_status(msg, true);
             return;
         }
         if self.tabs[self.active].dirty && !self.save_tab(self.active, false) {
             return;
         }
         self.sync_debug_settings();
-        if let Err(e) = self.dbg.listen() {
-            self.set_status(format!("Debugger: {e}"), true);
-            return;
+        if !is_node {
+            if let Err(e) = self.dbg.listen() {
+                self.set_status(format!("Debugger: {e}"), true);
+                return;
+            }
         }
         if let Some(j) = &self.term.job {
             j.kill();
@@ -1760,11 +1873,20 @@ impl SuosStorm {
             self.term.cwd = parent.to_path_buf();
         }
         self.dbg.connected_once = false;
-        self.dbg_run = Some(Instant::now());
         self.persist.show_bottom = true;
         self.bottom = Bottom::Debug;
-        let cmd = debug::php_debug_command("php", &path, self.dbg.port);
-        self.term_run(cmd, ctx);
+        if is_node {
+            // Node meldt zelf als de inspector niet bereikbaar is (via de verbindingsthread).
+            self.dbg_run = None;
+            let port = cdp::free_port();
+            let cmd = cdp::node_debug_command("node", &path, port);
+            self.term_run(cmd, ctx);
+            self.dbg.attach_node(port, Duration::from_secs(10));
+        } else {
+            self.dbg_run = Some(Instant::now());
+            let cmd = debug::php_debug_command("php", &path, self.dbg.port);
+            self.term_run(cmd, ctx);
+        }
     }
 
     fn handle_debug(&mut self, ctx: &egui::Context) {
@@ -1853,12 +1975,16 @@ impl SuosStorm {
                     act = Some(Action::DebugStop);
                 }
                 ui.separator();
-                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP-bestand met Xdebug uitvoeren") {
+                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP- (Xdebug) of JavaScript-bestand (Node.js) debuggen") {
                     act = Some(Action::DebugFile);
                 }
-                let listen_lbl = if self.dbg.listening() { "Stop met luisteren" } else { "Luisteren" };
+                let listen_lbl = if self.dbg.listening() { "Stop met luisteren" } else { "Luisteren (PHP)" };
                 if b(ui, true, listen_lbl, "Wacht op verbindingen van Xdebug (bijv. vanuit de browser of Docker)") {
                     act = Some(Action::DebugListen);
+                }
+                let tip = format!("Koppelen aan een Node.js-proces dat met --inspect draait (poort {})", self.persist.debug_node_port);
+                if b(ui, !self.dbg.session(), "Node koppelen", &tip) {
+                    act = Some(Action::DebugAttachNode);
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let n = self.persist.breakpoints.len();
@@ -1877,7 +2003,19 @@ impl SuosStorm {
                 let dim = |s: &str| RichText::new(s.to_string()).color(TEXT_DIM);
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(8.0);
-                    ui.label(dim("Zet breakpoints door in de kantlijn te klikken (of Ctrl+F8). Start daarna met 'Bestand debuggen' (Shift+F9) of klik 'Luisteren' en open je pagina in de browser."));
+                    ui.label(dim("Zet breakpoints door in de kantlijn te klikken (of Ctrl+F8). Start daarna met 'Bestand debuggen' (Shift+F9). Voor PHP-webpagina's: klik 'Luisteren (PHP)' en open je pagina in de browser."));
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("JavaScript (Node.js):").color(TEXT));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(20.0);
+                    ui.label(dim(&format!(
+                        "Shift+F9 in een .js-bestand start Node met de debugger. Een server of ander proces dat al draait: start het met 'node --inspect app.js' (poort {}) en klik 'Node koppelen'.",
+                        self.persist.debug_node_port
+                    )));
                 });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1923,11 +2061,16 @@ impl SuosStorm {
                         for f in &self.dbg.stack {
                             let sel = f.level == self.dbg.frame;
                             let name = f.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            let txt = RichText::new(format!("{}  {name}:{}", f.func, f.line)).color(if sel { Color32::WHITE } else { TEXT });
+                            // interne frames (bijv. node:internal/…) hebben geen bestand: grijs tonen
+                            let local = f.file.is_file();
+                            let col = if sel { Color32::WHITE } else if local { TEXT } else { TEXT_DIM };
+                            let txt = RichText::new(format!("{}  {name}:{}", f.func, f.line)).color(col);
                             let r = ui.selectable_label(sel, txt).on_hover_text(f.file.display().to_string());
                             if r.clicked() {
                                 frame_sel = Some(f.level);
-                                goto = Some((f.file.clone(), f.line));
+                                if local {
+                                    goto = Some((f.file.clone(), f.line));
+                                }
                             }
                         }
                     });
@@ -1997,6 +2140,221 @@ impl SuosStorm {
         if let Some(a) = act {
             self.debug_action(&ctx, a);
         }
+    }
+
+    // ─────────── Code folding ───────────
+
+    /// Inklapbare bereiken bijwerken als de tekst veranderde.
+    fn update_folds(&mut self, idx: usize) {
+        let Some(t) = self.tabs.get_mut(idx) else { return };
+        if t.folds.as_ref().map(|f| f.0) != Some(t.rev) {
+            let lang = if t.text.len() > 3_000_000 { Lang::Plain } else { t.lang };
+            let r = fold::ranges(&t.text, lang);
+            t.folded.retain(|s| r.iter().any(|x| x.0 == *s));
+            t.folds = Some((t.rev, r));
+        }
+    }
+
+    fn fold_at_cursor(&mut self, ctx: &egui::Context, collapse: bool) {
+        let idx = self.active;
+        self.update_folds(idx);
+        let Some(t) = self.tabs.get_mut(idx) else { return };
+        let cur = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+        let line = edit::line_col(&t.text, cur).0;
+        let ranges = t.folds.as_ref().map(|f| f.1.clone()).unwrap_or_default();
+        if collapse {
+            // binnenste blok rond de cursor (of het blok dat op deze regel begint)
+            let r = ranges
+                .iter()
+                .filter(|r| r.0 <= line && line <= r.1 + 1 && !t.folded.contains(&r.0))
+                .max_by_key(|r| r.0)
+                .copied();
+            match r {
+                Some((s, _)) => {
+                    t.folded.push(s);
+                    if line > s {
+                        // cursor naar het einde van de zichtbare beginregel
+                        let ci = edit::char_of_line_col(&t.text, s, usize::MAX);
+                        t.pending_sel = Some((ci, ci));
+                    }
+                }
+                None => self.set_status("Geen inklapbaar blok op deze plek", false),
+            }
+        } else {
+            let before = t.folded.len();
+            t.folded.retain(|s| {
+                let end = ranges.iter().find(|r| r.0 == *s).map(|r| r.1).unwrap_or(*s);
+                !(*s == line || (*s < line && line <= end + 1))
+            });
+            if t.folded.len() == before {
+                self.set_status("Geen ingeklapt blok op deze plek", false);
+            }
+        }
+    }
+
+    fn fold_all(&mut self, collapse: bool) {
+        let idx = self.active;
+        self.update_folds(idx);
+        let Some(t) = self.tabs.get_mut(idx) else { return };
+        t.folded = if collapse { t.folds.as_ref().map(|f| f.1.iter().map(|r| r.0).collect()).unwrap_or_default() } else { Vec::new() };
+    }
+
+    // ─────────── Hernoemen ───────────
+
+    fn start_rename(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        if t.read_only {
+            self.set_status("Dit bestand is alleen-lezen", true);
+            return;
+        }
+        let cur = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+        let Some((s, e)) = word_bounds(&t.text, cur) else {
+            self.set_status("Zet de cursor op een naam om die te hernoemen", false);
+            return;
+        };
+        let old: String = t.text.chars().skip(s).take(e - s).collect();
+        self.dialog = Some(Dialog::RenameSymbol { name: old.clone(), old, ci: s, uid: t.uid, focus: true });
+    }
+
+    fn do_rename(&mut self, old: &str, new: &str, ci: usize, uid: u64) {
+        let new = new.trim();
+        if new.is_empty() || new == old {
+            return;
+        }
+        let Some(idx) = self.tabs.iter().position(|t| t.uid == uid) else { return };
+        let path = self.tabs[idx].path.clone();
+        if let Some(p) = path.filter(|p| self.lsp.caps(p).2) {
+            self.lsp_sync(Some(idx));
+            // positie binnen de naam (servers willen niet altijd het allereerste teken)
+            let pos = lsp::to_lsp_pos(&self.tabs[idx].text, ci + 1.min(old.chars().count().saturating_sub(1)));
+            if self.lsp.rename(&p, pos, new) {
+                self.set_status(format!("'{old}' hernoemen naar '{new}'…"), false);
+                return;
+            }
+        }
+        // Zonder taalserver: alleen in dit bestand, buiten strings en commentaar
+        let t = &mut self.tabs[idx];
+        let n = local_rename(&mut t.text, t.lang, old, new);
+        if n > 0 {
+            t.dirty = true;
+            t.rev += 1;
+            self.set_status(format!("{n}× hernoemd in dit bestand (zonder taalserver alleen dit bestand)"), false);
+        } else {
+            self.set_status(format!("'{old}' niet gevonden"), true);
+        }
+    }
+
+    /// Wijzigingen van de taalserver toepassen: open tabs in het geheugen, andere bestanden op schijf.
+    fn apply_workspace_edit(&mut self, files: Vec<(PathBuf, Vec<lsp::TextEdit>)>, skipped: usize) {
+        let (mut nfiles, mut nedits) = (0, 0);
+        let mut errors: Vec<String> = Vec::new();
+        for (path, edits) in files {
+            if edits.is_empty() {
+                continue;
+            }
+            let k = git::path_key(&path);
+            if let Some(i) = self.tabs.iter().position(|t| t.path.as_deref().map(git::path_key) == Some(k.clone())) {
+                let t = &mut self.tabs[i];
+                if t.read_only {
+                    errors.push(format!("{} is alleen-lezen", path.display()));
+                    continue;
+                }
+                let e = lsp::PosMap::new(&t.text).edits(&edits);
+                let nc = edit::apply_edits(&mut t.text, &e, t.sel.1);
+                t.sel = (nc, nc);
+                t.pending_sel = Some((nc, nc));
+                t.dirty = true;
+                t.rev += 1;
+            } else {
+                match load_file(&path) {
+                    Ok(l) if !l.read_only => {
+                        let mut text = l.text;
+                        let e = lsp::PosMap::new(&text).edits(&edits);
+                        edit::apply_edits(&mut text, &e, 0);
+                        if let Err(e) = write_text(&path, &text, l.crlf, l.bom) {
+                            errors.push(format!("{}: {e}", path.display()));
+                            continue;
+                        }
+                    }
+                    Ok(_) => {
+                        errors.push(format!("{} is geen geldige UTF-8", path.display()));
+                        continue;
+                    }
+                    Err(e) => {
+                        errors.push(format!("{}: {e}", path.display()));
+                        continue;
+                    }
+                }
+            }
+            nfiles += 1;
+            nedits += edits.len();
+        }
+        if !errors.is_empty() {
+            self.set_status(format!("Hernoemen deels mislukt: {}", errors.join("; ")), true);
+        } else if nedits == 0 {
+            self.set_status("Niets te hernoemen gevonden", false);
+        } else {
+            let extra = if skipped > 0 { format!(" ({skipped} bestandsoperatie(s) overgeslagen)") } else { String::new() };
+            self.set_status(format!("{nedits} plaats(en) hernoemd in {nfiles} bestand(en){extra}"), false);
+        }
+        self.tree_cache.clear();
+    }
+
+    // ─────────── Opmaken ───────────
+
+    fn format_code(&mut self, ctx: &egui::Context, _save: bool) {
+        let idx = self.active;
+        let Some(t) = self.tabs.get(idx) else { return };
+        if t.read_only {
+            self.set_status("Dit bestand is alleen-lezen", true);
+            return;
+        }
+        let (a, b) = get_sel(ctx, t.editor_id()).unwrap_or(t.sel);
+        let (lo, hi) = (a.min(b), a.max(b));
+        let (uid, rev) = (t.uid, t.rev);
+        let caps = t.path.as_deref().map(|p| self.lsp.caps(p)).unwrap_or_default();
+        if let Some(p) = t.path.clone() {
+            let range = (lo != hi && caps.1).then(|| (lsp::to_lsp_pos(&t.text, lo), lsp::to_lsp_pos(&t.text, hi)));
+            if caps.0 || range.is_some() {
+                self.lsp_sync(Some(idx));
+                let (n, spaces) = (self.persist.indent, !self.persist.use_tabs);
+                if self.lsp.format(&p, range, n, spaces, uid, rev, false) {
+                    self.set_status(if range.is_some() { "Selectie opmaken…" } else { "Code opmaken…" }, false);
+                    return;
+                }
+            }
+        }
+        // Geen formatter: alleen witruimte opschonen
+        let t = &mut self.tabs[idx];
+        let cleaned = tidy_whitespace(&t.text);
+        if cleaned != t.text {
+            let (l, c) = edit::line_col(&t.text, t.sel.1);
+            t.text = cleaned;
+            let ci = edit::char_of_line_col(&t.text, l, c);
+            t.pending_sel = Some((ci, ci));
+            t.dirty = true;
+            t.rev += 1;
+        }
+        self.set_status("Geen formatter voor deze taal (taalserver nodig); witruimte opgeschoond", false);
+    }
+
+    fn apply_format(&mut self, uid: u64, rev: u64, edits: Vec<lsp::TextEdit>) {
+        let Some(t) = self.tabs.iter_mut().find(|t| t.uid == uid) else { return };
+        if t.rev != rev {
+            self.set_status("De tekst is veranderd tijdens het opmaken; probeer het opnieuw", true);
+            return;
+        }
+        if edits.is_empty() {
+            self.set_status("Code was al netjes opgemaakt", false);
+            return;
+        }
+        let e = lsp::PosMap::new(&t.text).edits(&edits);
+        let nc = edit::apply_edits(&mut t.text, &e, t.sel.1);
+        t.sel = (nc, nc);
+        t.pending_sel = Some((nc, nc));
+        t.dirty = true;
+        t.rev += 1;
+        self.set_status(format!("Code opgemaakt ({} wijziging(en))", edits.len()), false);
     }
 
     fn toggle_bottom(&mut self, b: Bottom) {
@@ -2118,6 +2476,13 @@ impl SuosStorm {
                     }
                 }
                 lsp::Reply::Notice { text, error } => self.set_status(text, error),
+                lsp::Reply::Rename { files, skipped } => self.apply_workspace_edit(files, skipped),
+                lsp::Reply::Format { uid, rev, save, edits } => {
+                    // `save` = antwoord op "opmaken bij opslaan" dat te laat kwam: negeren
+                    if !save {
+                        self.apply_format(uid, rev, edits);
+                    }
+                }
                 lsp::Reply::Diagnostics => {}
             }
         }
@@ -3297,6 +3662,15 @@ impl SuosStorm {
                     self.find.open = false;
                 }
             }
+            if k(cs, Key::Minus) {
+                self.run_action(ctx, Action::FoldCollapse);
+            } else if k(cs, Key::Equals) || k(cs, Key::Plus) {
+                self.run_action(ctx, Action::FoldExpand);
+            } else if k(ca, Key::Minus) {
+                self.run_action(ctx, Action::FoldCollapseAll);
+            } else if k(ca, Key::Equals) || k(ca, Key::Plus) {
+                self.run_action(ctx, Action::FoldExpandAll);
+            }
             if k(ctrl, Key::B) {
                 self.run_action(ctx, Action::GotoDefinition);
             } else if k(ctrl, Key::Q) {
@@ -3320,7 +3694,11 @@ impl SuosStorm {
         }
 
         // Globaal (meest specifieke combinaties eerst)
-        let a = if k(Modifiers::SHIFT, Key::F9) {
+        let a = if k(Modifiers::SHIFT, Key::F6) {
+            Some(Action::RenameSymbol)
+        } else if k(ca, Key::L) {
+            Some(Action::FormatCode)
+        } else if k(Modifiers::SHIFT, Key::F9) {
             Some(Action::DebugFile)
         } else if k(Modifiers::SHIFT, Key::F8) {
             Some(Action::DebugStepOut)
@@ -3494,7 +3872,10 @@ impl SuosStorm {
             .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(6.0, 3.0)))
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.label(RichText::new("SuosStorm").strong().color(ACCENT));
+                    if let Some(t) = &self.brand.icon {
+                        ui.add(egui::Image::new(t).fit_to_exact_size(vec2(20.0, 20.0)));
+                    }
+                    ui.label(RichText::new("SuosStorm").strong().color(BRAND_PURPLE));
                     ui.add_space(6.0);
                     ui.menu_button("Bestand", |ui| {
                         self.menu_items(
@@ -3544,6 +3925,14 @@ impl SuosStorm {
                                 Some(Action::DeleteLine),
                                 Some(Action::ToggleComment),
                                 Some(Action::Complete),
+                                None,
+                                Some(Action::RenameSymbol),
+                                Some(Action::FormatCode),
+                                None,
+                                Some(Action::FoldCollapse),
+                                Some(Action::FoldExpand),
+                                Some(Action::FoldCollapseAll),
+                                Some(Action::FoldExpandAll),
                             ],
                         );
                     });
@@ -3611,6 +4000,7 @@ impl SuosStorm {
                                 None,
                                 Some(Action::DebugFile),
                                 Some(Action::DebugListen),
+                                Some(Action::DebugAttachNode),
                                 Some(Action::ToggleBreakpoint),
                                 None,
                                 Some(Action::DebugResume),
@@ -4729,26 +5119,21 @@ impl SuosStorm {
     fn welcome_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         let avail = ui.available_size();
-        ui.add_space((avail.y * 0.18).max(20.0));
+        ui.add_space((avail.y * 0.06).max(12.0));
         ui.vertical_centered(|ui| {
-            // logo
-            let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, 14.0, ACCENT);
-            let s = r.width() / 64.0;
-            let bolt: Vec<Pos2> = [
-                (38.0, 6.0), (15.0, 37.0), (30.0, 37.0), (24.0, 58.0), (49.0, 25.0), (34.0, 25.0),
-                (42.0, 6.0),
-            ]
-            .iter()
-            .map(|(x, y)| pos2(r.left() + x * s, r.top() + y * s))
-            .collect();
-            // niet-convex: als twee driehoeken + strook tekenen
-            p.add(Shape::convex_polygon(vec![bolt[0], bolt[1], bolt[2], bolt[5], bolt[6]], Color32::WHITE, Stroke::NONE));
-            p.add(Shape::convex_polygon(vec![bolt[2], bolt[3], bolt[4], bolt[5]], Color32::WHITE, Stroke::NONE));
-            ui.add_space(8.0);
-            ui.label(RichText::new("SuosStorm").size(34.0).strong().color(Color32::WHITE));
-            ui.label(RichText::new("Snel. Licht. Native.").size(15.0).color(TEXT_DIM));
+            // logo (huisstijl); de tekst "SuosStorm" staat al in het logo
+            match &self.brand.logo {
+                Some(t) => {
+                    let ts = t.size_vec2();
+                    let w = (avail.x * 0.55).clamp(260.0, 520.0).min((avail.y * 0.45) * ts.x / ts.y);
+                    ui.add(egui::Image::new(t).fit_to_exact_size(vec2(w, w * ts.y / ts.x)));
+                }
+                None => {
+                    ui.label(RichText::new("SuosStorm").size(34.0).strong().color(Color32::WHITE));
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Snel. Licht. Native.").size(15.0).color(BRAND_BLUE));
             ui.add_space(18.0);
             ui.horizontal(|ui| {
                 let w = 3.0 * 150.0 + 2.0 * 6.0;
@@ -5111,8 +5496,19 @@ impl SuosStorm {
             }
             _ => None,
         };
-        let mut gutter_click: Option<f32> = None;
+        let mut gutter_click: Option<Pos2> = None;
         let mut toggle_bp: Option<usize> = None;
+        // Code folding
+        self.update_folds(idx);
+        let (fold_ranges, folded_starts) = {
+            let t = &self.tabs[idx];
+            (t.folds.as_ref().map(|f| f.1.clone()).unwrap_or_default(), t.folded.clone())
+        };
+        let hidden_lines = fold::hidden_lines(&fold_ranges, &folded_starts);
+        let hidden_count: usize = hidden_lines.iter().map(|(a, b)| b + 1 - a).sum();
+        // beginregel → ingeklapt?
+        let fold_starts: HashMap<usize, bool> = fold_ranges.iter().map(|r| (r.0, folded_starts.contains(&r.0))).collect();
+        let mut toggle_fold: Option<usize> = None;
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -5124,18 +5520,21 @@ impl SuosStorm {
         }
         let lines = edit::line_count(&tab.text);
         let digits = lines.to_string().len().max(3);
-        let gutter_w = digits as f32 * cw + 40.0;
+        let gutter_w = digits as f32 * cw + 52.0;
         let lang = if tab.text.len() > 3_000_000 { Lang::Plain } else { tab.lang };
         let read_only = tab.read_only;
         let ro_owned = if read_only { tab.text.clone() } else { String::new() };
         let mut ro_view: &str = ro_owned.as_str();
         let Tab { text, hl, scroll_line, sel, dirty, rev, .. } = tab;
         let font_l = font.clone();
+        let hidden_l = hidden_lines.clone();
         let mut layouter = |ui: &egui::Ui, s: &str, _w: f32| {
-            let key = hash_of(&(s, lang, &find_q, font_key));
+            let key = hash_of(&(s, lang, &find_q, font_key, &hidden_l));
             let stale = hl.as_ref().map(|(k, _)| *k != key).unwrap_or(true);
             if stale {
-                *hl = Some((key, build_job(s, lang, find_q.as_ref(), &font_l)));
+                // bytebereiken uit de tekst die egui nu meegeeft (kan net bewerkt zijn)
+                let hidden_b = fold::hidden_bytes(s, &hidden_l);
+                *hl = Some((key, build_job(s, lang, find_q.as_ref(), &font_l, &hidden_b)));
             }
             let job = hl.as_ref().map(|x| x.1.clone()).unwrap_or_default();
             ui.fonts(|f| f.layout_job(job))
@@ -5152,7 +5551,7 @@ impl SuosStorm {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let visible_rows = (ui.available_height() / row_h).ceil() as usize;
-                let rows = lines.max(visible_rows.saturating_sub(1)).max(1);
+                let rows = lines.saturating_sub(hidden_count).max(visible_rows.saturating_sub(1)).max(1);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let bg_idx = ui.painter().add(Shape::Noop);
@@ -5162,7 +5561,7 @@ impl SuosStorm {
                         Sense::click(),
                     );
                     if gresp.clicked() {
-                        gutter_click = gresp.interact_pointer_pos().map(|p| p.y);
+                        gutter_click = gresp.interact_pointer_pos();
                     }
                     if gresp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -5215,14 +5614,37 @@ impl SuosStorm {
                             ui.painter().set(exec_idx, Shape::rect_filled(r, 0.0, c));
                         }
                     }
-                    // klik in de kantlijn → breakpoint
-                    if let Some(cy) = gutter_click {
-                        let ry = cy - gpos.y;
-                        toggle_bp = galley
+                    // klik in de kantlijn: rechts (bij de pijltjes) in-/uitklappen, anders breakpoint
+                    if let Some(cp) = gutter_click {
+                        let ry = cp.y - gpos.y;
+                        let line = galley
                             .rows
                             .iter()
                             .position(|r| ry >= r.rect.min.y && ry < r.rect.max.y)
                             .or_else(|| (ry >= 0.0).then(|| galley.rows.len().saturating_sub(1)));
+                        let fold_zone = cp.x >= clip.left() + gutter_w - 24.0;
+                        match line {
+                            Some(l) if fold_zone && fold_starts.contains_key(&l) => toggle_fold = Some(l),
+                            Some(_) if fold_zone => {}
+                            other => toggle_bp = other,
+                        }
+                    }
+                    // "⋯" achter ingeklapte regels
+                    for (&s, &is_folded) in &fold_starts {
+                        if !is_folded || fold::is_hidden(&hidden_lines, s) {
+                            continue;
+                        }
+                        let Some(row) = galley.rows.get(s) else { continue };
+                        let y = gpos.y + row.rect.min.y;
+                        if y > clip.bottom() || y + row.rect.height() < clip.top() {
+                            continue;
+                        }
+                        let r = Rect::from_min_size(
+                            pos2(gpos.x + row.rect.max.x + 6.0, y + 2.0),
+                            vec2(cw * 3.0, (row.rect.height() - 4.0).max(4.0)),
+                        );
+                        ui.painter().rect_filled(r, 3.0, Color32::from_rgb(0x3B, 0x41, 0x4D));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "⋯", font.clone(), TEXT_DIM);
                     }
 
                     // bijpassende haakjes
@@ -5335,6 +5757,21 @@ impl SuosStorm {
                         if y + row.rect.height() < clip.top() {
                             continue;
                         }
+                        // ingeklapte (verborgen) regels hebben hoogte 0
+                        if row.rect.height() < 0.5 {
+                            continue;
+                        }
+                        // in-/uitklappijltje
+                        if let Some(&is_folded) = fold_starts.get(&i) {
+                            let c = pos2(gutter.right() - 15.0, y + row.rect.height() / 2.0);
+                            let col = if is_folded { ACCENT } else { Color32::from_rgb(0x6E, 0x72, 0x76) };
+                            let pts = if is_folded {
+                                vec![pos2(c.x - 2.5, c.y - 4.0), pos2(c.x + 3.0, c.y), pos2(c.x - 2.5, c.y + 4.0)]
+                            } else {
+                                vec![pos2(c.x - 4.0, c.y - 2.5), pos2(c.x + 4.0, c.y - 2.5), pos2(c.x, c.y + 3.0)]
+                            };
+                            painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
+                        }
                         let col = match line_sev.get(&i) {
                             Some(1) => ERR,
                             Some(2) => WARN,
@@ -5360,13 +5797,13 @@ impl SuosStorm {
                             Some(git::Mark::Added) | Some(git::Mark::Modified) => {
                                 let c = if gmarks.get(&i) == Some(&git::Mark::Added) { GIT_ADDED } else { GIT_MODIFIED };
                                 painter.rect_filled(
-                                    Rect::from_min_size(pos2(gutter.right() - 6.0, y), vec2(3.0, row.rect.height())),
+                                    Rect::from_min_size(pos2(gutter.right() - 5.0, y), vec2(3.0, row.rect.height())),
                                     0.0,
                                     c,
                                 );
                             }
                             Some(git::Mark::DeletedAbove) => {
-                                let x = gutter.right() - 7.0;
+                                let x = gutter.right() - 6.0;
                                 painter.add(Shape::convex_polygon(
                                     vec![pos2(x, y - 3.5), pos2(x + 5.0, y), pos2(x, y + 3.5)],
                                     GIT_DELETED,
@@ -5376,7 +5813,7 @@ impl SuosStorm {
                             None => {}
                         }
                         painter.text(
-                            pos2(gutter.right() - 12.0, y + row.rect.height() / 2.0),
+                            pos2(gutter.right() - 26.0, y + row.rect.height() / 2.0),
                             Align2::RIGHT_CENTER,
                             (i + 1).to_string(),
                             gfont.clone(),
@@ -5406,6 +5843,38 @@ impl SuosStorm {
                 let c = sel.1.saturating_sub(removed);
                 *sel = (c, c);
                 set_sel(&ctx, id, c, c);
+            }
+        }
+
+        // Code folding: pijltje aangeklikt, of cursor in een verborgen blok → uitklappen
+        {
+            let t = &mut self.tabs[idx];
+            if let Some(l) = toggle_fold {
+                if let Some(i) = t.folded.iter().position(|s| *s == l) {
+                    t.folded.remove(i);
+                } else {
+                    t.folded.push(l);
+                    // cursor binnen het blok? naar de beginregel
+                    let cl = edit::line_col(&t.text, t.sel.1).0;
+                    if let Some(r) = fold_ranges.iter().find(|r| r.0 == l) {
+                        if cl > r.0 && cl <= r.1 {
+                            let ci = edit::char_of_line_col(&t.text, l, usize::MAX);
+                            t.sel = (ci, ci);
+                            set_sel(&ctx, id, ci, ci);
+                        }
+                    }
+                }
+            } else if !t.folded.is_empty() {
+                let cl = edit::line_col(&t.text, t.sel.1).0;
+                let before = t.folded.len();
+                t.folded.retain(|s| match fold_ranges.iter().find(|r| r.0 == *s) {
+                    Some(r) => !(cl > r.0 && cl <= r.1),
+                    None => false,
+                });
+                if t.folded.len() != before {
+                    // na het uitklappen de cursor in beeld houden
+                    t.scroll_line = Some(cl);
+                }
             }
         }
 
@@ -5449,7 +5918,12 @@ impl SuosStorm {
                     } else if !self.hover.sent {
                         self.hover.sent = true;
                         // Debugger gepauzeerd: waarde van de variabele ophalen
-                        if self.dbg.paused() && word.starts_with('$') && word.len() > 1 {
+                        let var_like = if self.dbg.is_node() {
+                            word.chars().next().map(|c| c.is_alphabetic() || c == '_' || c == '$').unwrap_or(false)
+                        } else {
+                            word.starts_with('$') && word.len() > 1
+                        };
+                        if self.dbg.paused() && var_like {
                             self.dbg.hover_eval(word);
                         }
                         if let Some(p) = self.tabs[idx].path.clone() {
@@ -5952,6 +6426,47 @@ impl SuosStorm {
                     self.git_op(ctx, "Nieuwe branch", vec![vec!["switch".into(), "-c".into(), n]], None, true);
                 }
             }
+            Dialog::RenameSymbol { old, name, ci, uid, focus } => {
+                let mut go = false;
+                let via_lsp = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.uid == *uid)
+                    .and_then(|t| t.path.as_deref())
+                    .map(|p| self.lsp.caps(p).2)
+                    .unwrap_or(false);
+                win("Hernoemen").show(ctx, |ui| {
+                    ui.label(RichText::new(format!("'{old}' hernoemen naar:")).color(TEXT));
+                    let r = ui.add(egui::TextEdit::singleline(name).font(egui::TextStyle::Monospace).desired_width(320.0));
+                    if std::mem::take(focus) {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.label(
+                        RichText::new(if via_lsp {
+                            "Via de taalserver: alle verwijzingen in het project."
+                        } else {
+                            "Geen taalserver: alleen in dit bestand (buiten strings en commentaar)."
+                        })
+                        .small()
+                        .color(TEXT_DIM),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Hernoemen").clicked() || enter {
+                            go = true;
+                        }
+                        if ui.button("Annuleren").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if go {
+                    keep = false;
+                    let (o, nn, c, u) = (old.clone(), name.clone(), *ci, *uid);
+                    self.do_rename(&o, &nn, c, u);
+                }
+            }
             Dialog::Settings => {
                 win("Instellingen").show(ctx, |ui| {
                     egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
@@ -5982,6 +6497,9 @@ impl SuosStorm {
                         ui.end_row();
                         ui.label("Foutcontrole");
                         ui.checkbox(&mut self.persist.markup_check, "Ingebouwde XML/XHTML/HTML-controle");
+                        ui.end_row();
+                        ui.label("Opmaken");
+                        ui.checkbox(&mut self.persist.format_on_save, "Code opmaken bij opslaan (via de taalserver)");
                         ui.end_row();
                     });
                     ui.add_space(10.0);
@@ -6038,7 +6556,7 @@ impl SuosStorm {
                     });
                     ui.add_space(10.0);
                     ui.separator();
-                    ui.label(RichText::new("Debugger (PHP / Xdebug)").strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Debugger (PHP / Xdebug en Node.js)").strong().color(Color32::WHITE));
                     egui::Grid::new("dbg_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Poort");
                         ui.horizontal(|ui| {
@@ -6048,6 +6566,12 @@ impl SuosStorm {
                         ui.end_row();
                         ui.label("Verbindingen");
                         ui.checkbox(&mut self.persist.debug_remote, "Ook van buitenaf (Docker, VM) — luistert op 0.0.0.0");
+                        ui.end_row();
+                        ui.label("Node.js-poort");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.persist.debug_node_port).clamp_range(1024..=65535));
+                            ui.label(RichText::new("voor 'Koppelen aan Node.js' (node --inspect: 9229)").small().color(TEXT_DIM));
+                        });
                         ui.end_row();
                         ui.label("Starten");
                         ui.checkbox(&mut self.persist.debug_first_line, "Pauzeren op de eerste regel");
@@ -6076,6 +6600,16 @@ impl SuosStorm {
                     if self.dbg.listening() && (self.dbg.port != self.persist.debug_port || self.dbg.allow_remote != self.persist.debug_remote) {
                         ui.label(RichText::new("Zet 'Luisteren' uit en weer aan om de nieuwe poort te gebruiken.").small().color(WARN));
                     }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Intelephense-licentie").small().color(TEXT));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.persist.intelephense_key)
+                                .password(true)
+                                .hint_text("optioneel: Premium-sleutel")
+                                .desired_width(220.0),
+                        )
+                        .on_hover_text("Met een Intelephense Premium-licentie werkt o.a. hernoemen (Shift+F6) in PHP over alle bestanden. Daarna 'Herstarten'.");
+                    });
                     if let Some(cmd) = install {
                         self.persist.show_bottom = true;
                         self.bottom = Bottom::Terminal;
@@ -6118,8 +6652,17 @@ impl SuosStorm {
                 });
             }
             Dialog::About => {
+                let logo = self.brand.logo.clone();
                 win("Over SuosStorm").show(ctx, |ui| {
-                    ui.label(RichText::new("SuosStorm").size(22.0).strong().color(Color32::WHITE));
+                    match &logo {
+                        Some(t) => {
+                            let ts = t.size_vec2();
+                            ui.add(egui::Image::new(t).fit_to_exact_size(vec2(320.0, 320.0 * ts.y / ts.x)));
+                        }
+                        None => {
+                            ui.label(RichText::new("SuosStorm").size(22.0).strong().color(Color32::WHITE));
+                        }
+                    }
                     ui.label(format!("Versie {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0);
                     ui.label("Een lichtgewicht, native code-IDE geschreven in Rust (egui).");
@@ -6135,6 +6678,77 @@ impl SuosStorm {
             self.dialog = Some(d);
         }
     }
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// Naam (identifier, ook `$var`) rond tekenindex `ci`: (begin, eind) als tekenindexen.
+fn word_bounds(text: &str, ci: usize) -> Option<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = |i: usize| chars.get(i).copied().map(is_name_char).unwrap_or(false);
+    let mut s = ci.min(chars.len());
+    if !at(s) && s > 0 && at(s - 1) {
+        s -= 1;
+    }
+    if !at(s) {
+        return None;
+    }
+    while s > 0 && at(s - 1) && chars[s] != '$' {
+        s -= 1;
+    }
+    let mut e = s + 1;
+    while e < chars.len() && at(e) && chars[e] != '$' {
+        e += 1;
+    }
+    Some((s, e))
+}
+
+/// Hernoemt alle losse voorkomens van `old` buiten strings en commentaar. Geeft het aantal terug.
+fn local_rename(text: &mut String, lang: Lang, old: &str, new: &str) -> usize {
+    if old.is_empty() {
+        return 0;
+    }
+    let spans = highlight::highlight(text, lang);
+    let in_code = |b: usize| -> bool {
+        let i = spans.partition_point(|s| s.1 <= b);
+        spans.get(i).map(|s| !matches!(s.2, Kind::Str | Kind::Comment)).unwrap_or(true)
+    };
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (b, _) in text.match_indices(old) {
+        let before = text[..b].chars().next_back();
+        let after = text[b + old.len()..].chars().next();
+        let starts_ok = old.starts_with('$') || !before.map(is_name_char).unwrap_or(false);
+        let ends_ok = !after.map(|c| c.is_alphanumeric() || c == '_').unwrap_or(false);
+        if starts_ok && ends_ok && in_code(b) {
+            let ci = text[..b].chars().count();
+            edits.push((ci, ci + old.chars().count(), new.to_string()));
+        }
+    }
+    let n = edits.len();
+    edit::apply_edits(text, &edits, 0);
+    n
+}
+
+/// Schrijft tekst (intern LF) terug met de oorspronkelijke regeleinden en BOM.
+fn write_text(path: &Path, text: &str, crlf: bool, bom: bool) -> std::io::Result<()> {
+    let mut out = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
+    if bom {
+        out.insert(0, '\u{feff}');
+    }
+    std::fs::write(path, out)
+}
+
+/// Witruimte aan regeleinden weg en precies één regeleinde aan het eind.
+fn tidy_whitespace(text: &str) -> String {
+    let mut out: String = text.split('\n').map(|l| l.trim_end_matches([' ', '\t'])).collect::<Vec<_>>().join("\n");
+    let trimmed = out.trim_end_matches('\n').len();
+    out.truncate(trimmed);
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 /// Bijpassend haakje bij de cursor (tekenindexen).
@@ -6200,6 +6814,9 @@ impl eframe::App for SuosStorm {
         }
         if self.lsp.overrides != self.persist.lsp_cmds {
             self.lsp.overrides = self.persist.lsp_cmds.clone();
+        }
+        if self.lsp.intelephense_key != self.persist.intelephense_key {
+            self.lsp.intelephense_key = self.persist.intelephense_key.clone();
         }
         self.handle_lsp(ctx);
         self.poll_git(ctx);
@@ -6327,4 +6944,43 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(SuosStorm::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ingeklapte regels krijgen in egui een rijhoogte van 0; de rest blijft normaal.
+    #[test]
+    fn folded_rows_have_zero_height() {
+        let text = "function a() {\n    b();\n    c();\n}\nnext();\n";
+        let ranges = fold::ranges(text, Lang::JavaScript);
+        assert_eq!(ranges, vec![(0, 2)]);
+        let hidden = fold::hidden_lines(&ranges, &[0]);
+        let bytes = fold::hidden_bytes(text, &hidden);
+        let font = FontId::monospace(14.0);
+        let job = build_job(text, Lang::JavaScript, None, &font, &bytes);
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        let h: Vec<f32> = galley.rows.iter().map(|r| r.rect.height()).collect();
+        assert!(h[0] > 5.0 && h[3] > 5.0 && h[4] > 5.0, "{h:?}");
+        assert!(h[1] < 0.5 && h[2] < 0.5, "{h:?}");
+        // regel 4 ("}") staat direct onder regel 1
+        assert!((galley.rows[3].rect.min.y - galley.rows[0].rect.max.y).abs() < 0.5);
+    }
+
+    #[test]
+    fn rename_and_tidy() {
+        let mut t = String::from("<?php\n$naam = 'naam';\necho $naam . $naamLang; // $naam\n");
+        assert_eq!(local_rename(&mut t, Lang::Php, "$naam", "$titel"), 2);
+        assert_eq!(t, "<?php\n$titel = 'naam';\necho $titel . $naamLang; // $naam\n");
+        let mut t = String::from("let x = 1; let xy = x + 2;\n");
+        assert_eq!(local_rename(&mut t, Lang::JavaScript, "x", "waarde"), 2);
+        assert_eq!(t, "let waarde = 1; let xy = waarde + 2;\n");
+        assert_eq!(word_bounds("echo $naam;", 7), Some((5, 10)));
+        assert_eq!(word_bounds("a $b", 1), Some((0, 1)));
+        assert_eq!(word_bounds("  ", 1), None);
+        assert_eq!(tidy_whitespace("a  \nb\t\n\n\n"), "a\nb\n");
+    }
 }
