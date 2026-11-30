@@ -814,8 +814,8 @@ fn load_file(path: &Path) -> Result<Loaded, String> {
 // ───────────────────────────── Huisstijl ─────────────────────────────
 
 /// Door `build.rs` gemaakte afbeeldingen (uit assets/SuosStorm_icon.png en _full.png).
-const ICON256_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon256.png"));
-const ICON64_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon64.png"));
+/// Gezicht-uitsnede (64 px): venster-, taakbalk- en menubalkicoon (leesbaar op klein formaat).
+const ICON_SMALL_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon_small.png"));
 const LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.png"));
 
 /// PNG → (breedte, hoogte, RGBA).
@@ -838,7 +838,7 @@ fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Venster- en taakbalkicoon.
 fn app_icon() -> egui::IconData {
-    match decode_png(ICON256_PNG) {
+    match decode_png(ICON_SMALL_PNG) {
         Some((w, h, rgba)) => egui::IconData { rgba, width: w, height: h },
         None => egui::IconData::default(),
     }
@@ -859,7 +859,7 @@ struct Brand {
 
 impl Brand {
     fn load(ctx: &egui::Context) -> Brand {
-        Brand { logo: load_texture(ctx, "suos_logo", LOGO_PNG), icon: load_texture(ctx, "suos_icon", ICON64_PNG) }
+        Brand { logo: load_texture(ctx, "suos_logo", LOGO_PNG), icon: load_texture(ctx, "suos_icon", ICON_SMALL_PNG) }
     }
 }
 
