@@ -3,6 +3,7 @@
 #![allow(deprecated)]
 
 mod cdp;
+mod deco;
 mod debug;
 mod edit;
 mod fold;
@@ -13,6 +14,7 @@ mod markup;
 mod project;
 mod structure;
 mod terminal;
+mod theme;
 
 use eframe::egui;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
@@ -29,52 +31,17 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use structure::Symbol;
+use theme::{alpha, th};
 
-// ───────────────────────────── Kleuren (Darcula-achtig) ─────────────────────────────
+// ───────────────────────────── Kleuren (uit het actieve thema, zie theme.rs) ─────────────────────────────
 
-const EDITOR_BG: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
-const PANEL: Color32 = Color32::from_rgb(0x3C, 0x3F, 0x41);
-const PANEL_DARK: Color32 = Color32::from_rgb(0x31, 0x33, 0x35);
-const BORDER: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
-const GUTTER: Color32 = Color32::from_rgb(0x31, 0x33, 0x35);
-const GUTTER_TEXT: Color32 = Color32::from_rgb(0x60, 0x63, 0x66);
-const GUTTER_ACTIVE: Color32 = Color32::from_rgb(0xA4, 0xA3, 0xA3);
-const CUR_LINE: Color32 = Color32::from_rgb(0x32, 0x32, 0x32);
-const TEXT: Color32 = Color32::from_rgb(0xA9, 0xB7, 0xC6);
-const TEXT_DIM: Color32 = Color32::from_rgb(0x78, 0x7C, 0x80);
-const KEYWORD: Color32 = Color32::from_rgb(0xCC, 0x78, 0x32);
-const STRING: Color32 = Color32::from_rgb(0x6A, 0x87, 0x59);
-const NUMBER: Color32 = Color32::from_rgb(0x68, 0x97, 0xBB);
-const COMMENT: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
-const FUNCTION: Color32 = Color32::from_rgb(0xFF, 0xC6, 0x6D);
-const VARIABLE: Color32 = Color32::from_rgb(0x98, 0x76, 0xAA);
-const TYPE: Color32 = Color32::from_rgb(0x8A, 0xB4, 0xD8);
-const TAG: Color32 = Color32::from_rgb(0xE8, 0xBF, 0x6A);
-const ATTR: Color32 = Color32::from_rgb(0xBA, 0xBA, 0xBA);
-const META: Color32 = Color32::from_rgb(0xBB, 0xB5, 0x29);
-const MARK_BG: Color32 = Color32::from_rgb(0x32, 0x59, 0x3D);
-const SELECTION: Color32 = Color32::from_rgb(0x21, 0x42, 0x83);
-const ACCENT: Color32 = Color32::from_rgb(0x4A, 0x9E, 0xFF);
-const ACCENT2: Color32 = Color32::from_rgb(0x9B, 0x6B, 0xFF);
-const ERR: Color32 = Color32::from_rgb(0xFF, 0x6B, 0x68);
-const OK: Color32 = Color32::from_rgb(0x6A, 0xAB, 0x73);
-const WARN: Color32 = Color32::from_rgb(0xE0, 0xA8, 0x3E);
-/// Huisstijlkleuren uit het logo (paars "Storm", blauwe rand)
-const BRAND_PURPLE: Color32 = Color32::from_rgb(0xC8, 0x5C, 0xF5);
-const BRAND_BLUE: Color32 = Color32::from_rgb(0x3E, 0x8E, 0xF7);
-const INFO: Color32 = Color32::from_rgb(0x7A, 0xA7, 0xD6);
-const GIT_ADDED: Color32 = Color32::from_rgb(0x62, 0x96, 0x55);
-const GIT_MODIFIED: Color32 = Color32::from_rgb(0x68, 0x97, 0xBB);
-const GIT_UNTRACKED: Color32 = Color32::from_rgb(0xD1, 0x67, 0x5A);
-const GIT_DELETED: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
-const GIT_CONFLICT: Color32 = Color32::from_rgb(0xD5, 0x75, 0x6C);
 
 fn sev_color(s: u8) -> Color32 {
     match s {
-        1 => ERR,
-        2 => WARN,
-        3 => INFO,
-        _ => TEXT_DIM,
+        1 => th().err,
+        2 => th().warn,
+        3 => th().info,
+        _ => th().text_dim,
     }
 }
 
@@ -88,28 +55,28 @@ fn sev_icon(s: u8) -> &'static str {
 
 fn change_color(c: git::Change) -> Color32 {
     match c {
-        git::Change::Modified | git::Change::Renamed => GIT_MODIFIED,
-        git::Change::Added => GIT_ADDED,
-        git::Change::Untracked => GIT_UNTRACKED,
-        git::Change::Deleted => GIT_DELETED,
-        git::Change::Conflict => GIT_CONFLICT,
+        git::Change::Modified | git::Change::Renamed => th().git_modified,
+        git::Change::Added => th().git_added,
+        git::Change::Untracked => th().git_untracked,
+        git::Change::Deleted => th().git_deleted,
+        git::Change::Conflict => th().git_conflict,
     }
 }
 
 fn kind_color(k: Kind) -> Color32 {
     match k {
-        Kind::Text => TEXT,
-        Kind::Keyword => KEYWORD,
-        Kind::Str => STRING,
-        Kind::Number => NUMBER,
-        Kind::Comment => COMMENT,
-        Kind::Function => FUNCTION,
-        Kind::Variable => VARIABLE,
-        Kind::Type => TYPE,
-        Kind::Tag => TAG,
-        Kind::Attr => ATTR,
-        Kind::Punct => TEXT,
-        Kind::Meta => META,
+        Kind::Text => th().text,
+        Kind::Keyword => th().keyword,
+        Kind::Str => th().string,
+        Kind::Number => th().number,
+        Kind::Comment => th().comment,
+        Kind::Function => th().function,
+        Kind::Variable => th().variable,
+        Kind::Type => th().typ,
+        Kind::Tag => th().tag,
+        Kind::Attr => th().attr,
+        Kind::Punct => th().punct,
+        Kind::Meta => th().meta,
     }
 }
 
@@ -173,6 +140,8 @@ struct Persist {
     format_on_save: bool,
     /// licentiesleutel voor Intelephense Premium (o.a. hernoemen in PHP)
     intelephense_key: String,
+    /// thema-id (zie theme.rs)
+    theme: String,
 }
 
 impl Default for Persist {
@@ -201,6 +170,7 @@ impl Default for Persist {
             debug_node_port: 9229,
             format_on_save: false,
             intelephense_key: String::new(),
+            theme: "vice".into(),
         }
     }
 }
@@ -282,6 +252,7 @@ enum Action {
     FoldExpand,
     FoldCollapseAll,
     FoldExpandAll,
+    NextTheme,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -300,7 +271,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
     Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug, Action::RenameSymbol,
     Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
-    Action::FoldExpandAll,
+    Action::FoldExpandAll, Action::NextTheme,
 ];
 
 impl Action {
@@ -373,6 +344,7 @@ impl Action {
             Action::FoldExpand => "Blok uitklappen",
             Action::FoldCollapseAll => "Alles inklappen",
             Action::FoldExpandAll => "Alles uitklappen",
+            Action::NextTheme => "Volgend thema",
         }
     }
 
@@ -433,6 +405,7 @@ impl Action {
             Action::FoldExpand => "Ctrl+Shift+=",
             Action::FoldCollapseAll => "Ctrl+Alt+-",
             Action::FoldExpandAll => "Ctrl+Alt+=",
+            Action::NextTheme => "Ctrl+Alt+T",
             _ => "",
         }
     }
@@ -781,7 +754,7 @@ fn build_job(text: &str, lang: Lang, q: Option<&(String, bool)>, font: &FontId, 
         let fmt = TextFormat {
             font_id: font.clone(),
             color: kind_color(k),
-            background: if m { MARK_BG } else { Color32::TRANSPARENT },
+            background: if m { th().mark_bg } else { Color32::TRANSPARENT },
             italics: k == Kind::Comment,
             ..Default::default()
         };
@@ -806,7 +779,7 @@ fn build_job(text: &str, lang: Lang, q: Option<&(String, bool)>, font: &FontId, 
         }
     }
     if job.sections.is_empty() {
-        job.append("", 0.0, TextFormat { font_id: font.clone(), color: TEXT, ..Default::default() });
+        job.append("", 0.0, TextFormat { font_id: font.clone(), color: th().text, ..Default::default() });
     }
     job
 }
@@ -929,24 +902,38 @@ fn setup_fonts(ctx: &egui::Context) {
 
 fn setup_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = PANEL;
-    v.window_fill = PANEL;
-    v.extreme_bg_color = EDITOR_BG;
-    v.faint_bg_color = PANEL_DARK;
-    v.code_bg_color = EDITOR_BG;
-    v.hyperlink_color = ACCENT;
-    v.selection.bg_fill = SELECTION;
-    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0xDD, 0xE6, 0xF0));
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.inactive.bg_fill = Color32::from_rgb(0x4C, 0x50, 0x52);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x4C, 0x50, 0x52);
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0x55, 0x5A, 0x5E);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x55, 0x5A, 0x5E);
-    v.widgets.active.bg_fill = Color32::from_rgb(0x36, 0x58, 0x80);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(0x36, 0x58, 0x80);
+    let t = th();
+    let mut v = if t.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = th().panel;
+    v.override_text_color = Some(t.text);
+    v.window_rounding = egui::Rounding::same(10.0);
+    v.menu_rounding = egui::Rounding::same(8.0);
+    v.window_stroke = Stroke::new(1.0_f32, if t.fancy { alpha(t.accent, 110) } else { t.border });
+    v.window_shadow = egui::epaint::Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: if t.fancy { alpha(t.accent, 45) } else { Color32::from_black_alpha(90) } };
+    v.popup_shadow = egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 16.0, spread: 0.0, color: if t.fancy { alpha(t.accent2, 35) } else { Color32::from_black_alpha(70) } };
+    for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+        w.rounding = egui::Rounding::same(6.0);
+    }
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, if t.fancy { alpha(t.accent, 160) } else { t.border });
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.widgets.open.bg_fill = t.widget_hover;
+    v.text_cursor.stroke = Stroke::new(2.0_f32, t.accent);
+    v.window_fill = th().panel;
+    v.extreme_bg_color = th().editor_bg;
+    v.faint_bg_color = th().panel_dark;
+    v.code_bg_color = th().editor_bg;
+    v.hyperlink_color = th().accent;
+    v.selection.bg_fill = th().selection;
+    v.selection.stroke = Stroke::new(1.0_f32, th().heading);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, th().border);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, th().text);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, th().text);
+    v.widgets.inactive.bg_fill = th().widget;
+    v.widgets.inactive.weak_bg_fill = th().widget;
+    v.widgets.hovered.bg_fill = th().widget_hover;
+    v.widgets.hovered.weak_bg_fill = th().widget_hover;
+    v.widgets.active.bg_fill = th().widget_active;
+    v.widgets.active.weak_bg_fill = th().widget_active;
     style.visuals = v;
     style.spacing.item_spacing = vec2(6.0, 4.0);
     style.spacing.button_padding = vec2(8.0, 3.0);
@@ -975,7 +962,7 @@ fn paint_file_icon(p: &egui::Painter, c: Pos2, lang: Lang) {
     p.rect_filled(r, 1.5, lang_color(lang));
     p.line_segment(
         [pos2(r.left() + 2.0, r.center().y), pos2(r.right() - 2.0, r.center().y)],
-        Stroke::new(1.0, Color32::from_black_alpha(90)),
+        Stroke::new(1.0_f32, Color32::from_black_alpha(90)),
     );
 }
 
@@ -989,18 +976,18 @@ fn paint_folder_icon(p: &egui::Painter, c: Pos2, dim: bool) {
 
 fn paint_cross(p: &egui::Painter, c: Pos2, col: Color32) {
     let s = 3.5;
-    let st = Stroke::new(1.3, col);
+    let st = Stroke::new(1.3_f32, col);
     p.line_segment([c + vec2(-s, -s), c + vec2(s, s)], st);
     p.line_segment([c + vec2(-s, s), c + vec2(s, -s)], st);
 }
 
 fn value_color(v: &debug::Var) -> Color32 {
     match v.typ.as_str() {
-        "string" => STRING,
-        "int" | "float" => NUMBER,
-        "bool" | "null" | "uninitialized" => KEYWORD,
-        "array" | "object" => TYPE,
-        _ => TEXT,
+        "string" => th().string,
+        "int" | "float" => th().number,
+        "bool" | "null" | "uninitialized" => th().keyword,
+        "array" | "object" => th().typ,
+        _ => th().text,
     }
 }
 
@@ -1010,7 +997,7 @@ fn var_tree(ui: &mut egui::Ui, v: &debug::Var, depth: usize, open: &mut HashSet<
     ui.horizontal(|ui| {
         ui.add_space(6.0 + depth as f32 * 16.0);
         if v.has_children {
-            let r = ui.add(egui::Label::new(RichText::new(if is_open { "▾" } else { "▸" }).color(TEXT_DIM)).sense(Sense::click()));
+            let r = ui.add(egui::Label::new(RichText::new(if is_open { "▾" } else { "▸" }).color(th().text_dim)).sense(Sense::click()));
             if r.clicked() {
                 if is_open {
                     open.remove(&v.fullname);
@@ -1024,14 +1011,14 @@ fn var_tree(ui: &mut egui::Ui, v: &debug::Var, depth: usize, open: &mut HashSet<
         } else {
             ui.add_space(12.0);
         }
-        ui.label(RichText::new(&v.name).monospace().color(VARIABLE));
-        ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+        ui.label(RichText::new(&v.name).monospace().color(th().variable));
+        ui.label(RichText::new("=").monospace().color(th().text_dim));
         let r = ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
         if v.typ == "string" && v.value.len() > 60 {
             r.on_hover_text(&v.value);
         }
         if !v.typ.is_empty() && v.typ != "object" {
-            ui.label(RichText::new(&v.typ).small().color(TEXT_DIM));
+            ui.label(RichText::new(&v.typ).small().color(th().text_dim));
         }
     });
     if is_open {
@@ -1059,7 +1046,7 @@ fn paint_squiggle(p: &egui::Painter, x0: f32, x1: f32, y: f32, col: Color32) {
         x += step;
     }
     if pts.len() >= 2 {
-        p.add(Shape::line(pts, Stroke::new(1.0, col)));
+        p.add(Shape::line(pts, Stroke::new(1.0_f32, col)));
     }
 }
 
@@ -1100,9 +1087,9 @@ fn hover_contents(ui: &mut egui::Ui, diags: &[&lsp::Diag], doc: Option<&str>) {
     for d in diags {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(sev_icon(d.severity)).color(sev_color(d.severity)));
-            ui.label(RichText::new(&d.message).color(Color32::WHITE));
+            ui.label(RichText::new(&d.message).color(th().heading));
             if !d.source.is_empty() {
-                ui.label(RichText::new(&d.source).small().color(TEXT_DIM));
+                ui.label(RichText::new(&d.source).small().color(th().text_dim));
             }
         });
     }
@@ -1113,7 +1100,7 @@ fn hover_contents(ui: &mut egui::Ui, diags: &[&lsp::Diag], doc: Option<&str>) {
     let mut total = 0;
     for (i, part) in doc.split("```").enumerate() {
         if total > 4000 {
-            ui.label(RichText::new("…").color(TEXT_DIM));
+            ui.label(RichText::new("…").color(th().text_dim));
             break;
         }
         total += part.len();
@@ -1125,12 +1112,12 @@ fn hover_contents(ui: &mut egui::Ui, diags: &[&lsp::Diag], doc: Option<&str>) {
                 continue;
             }
             egui::Frame::none()
-                .fill(EDITOR_BG)
+                .fill(th().editor_bg)
                 .rounding(3.0)
                 .inner_margin(Margin::symmetric(6.0, 4.0))
                 .show(ui, |ui| {
                     let s: String = code.lines().take(30).collect::<Vec<_>>().join("\n");
-                    ui.label(RichText::new(s).monospace().color(TEXT));
+                    ui.label(RichText::new(s).monospace().color(th().text));
                 });
         } else {
             let txt = md_inline(
@@ -1149,7 +1136,7 @@ fn hover_contents(ui: &mut egui::Ui, diags: &[&lsp::Diag], doc: Option<&str>) {
                 if p == "---" || p == "***" {
                     ui.separator();
                 } else if !p.is_empty() {
-                    ui.label(RichText::new(p.trim_start_matches('#').trim()).color(TEXT));
+                    ui.label(RichText::new(p.trim_start_matches('#').trim()).color(th().text));
                 }
             }
         }
@@ -1180,11 +1167,12 @@ fn reveal_in_explorer(p: &Path) {
 impl SuosStorm {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
-        setup_style(&cc.egui_ctx);
         let persist: Persist = cc
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
+        theme::set(&persist.theme);
+        setup_style(&cc.egui_ctx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let mut app = SuosStorm {
             persist,
@@ -1248,7 +1236,17 @@ impl SuosStorm {
         }
 
         // Opdrachtregel: suosstorm.exe <map|bestand>…
-        let args: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).collect();
+        // Opdrachtregel: --thema <vice|neon|ocean|darcula>
+        let mut raw: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(i) = raw.iter().position(|a| a == "--thema" || a == "--theme") {
+            if let Some(id) = raw.get(i + 1).cloned() {
+                app.apply_theme(&cc.egui_ctx, &id);
+                raw.drain(i..=i + 1);
+            } else {
+                raw.remove(i);
+            }
+        }
+        let args: Vec<PathBuf> = raw.into_iter().map(PathBuf::from).collect();
         if !args.is_empty() {
             for a in args {
                 if a.is_dir() {
@@ -1732,6 +1730,12 @@ impl SuosStorm {
             Action::FormatCode => self.format_code(ctx, false),
             Action::FoldCollapse | Action::FoldExpand => self.fold_at_cursor(ctx, a == Action::FoldCollapse),
             Action::FoldCollapseAll | Action::FoldExpandAll => self.fold_all(a == Action::FoldCollapseAll),
+            Action::NextTheme => {
+                let i = theme::THEMES.iter().position(|t| t.id == th().id).unwrap_or(0);
+                let next = theme::THEMES[(i + 1) % theme::THEMES.len()];
+                self.apply_theme(ctx, next.id);
+                self.set_status(format!("Thema: {}", next.name), false);
+            }
             Action::GitInit => {
                 if let Some(r) = self.root.clone() {
                     let (tx, rx) = channel();
@@ -1946,16 +1950,16 @@ impl SuosStorm {
         egui::Frame::none().inner_margin(Margin::symmetric(6.0, 3.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (txt, col) = match &self.dbg.state {
-                    debug::State::Off => ("Uit".to_string(), TEXT_DIM),
-                    debug::State::Listening => (format!("Luistert op poort {}", self.dbg.port), INFO),
-                    debug::State::Running => ("Script draait…".to_string(), OK),
+                    debug::State::Off => ("Uit".to_string(), th().text_dim),
+                    debug::State::Listening => (format!("Luistert op poort {}", self.dbg.port), th().info),
+                    debug::State::Running => ("Script draait…".to_string(), th().ok),
                     debug::State::Break(p, l) => (
                         format!("Gepauzeerd: {}:{l}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                        WARN,
+                        th().warn,
                     ),
                 };
                 ui.label(RichText::new("●").color(col));
-                ui.label(RichText::new(txt).color(TEXT));
+                ui.label(RichText::new(txt).color(th().text));
                 ui.add_space(12.0);
                 let paused = self.dbg.paused();
                 let b = |ui: &mut egui::Ui, on: bool, label: &str, tip: &str| ui.add_enabled(on, egui::Button::new(label).small()).on_hover_text(tip).clicked();
@@ -2000,7 +2004,7 @@ impl SuosStorm {
         if !self.dbg.session() {
             egui::ScrollArea::vertical().id_source("dbg_help").show(ui, |ui| {
                 ui.add_space(4.0);
-                let dim = |s: &str| RichText::new(s.to_string()).color(TEXT_DIM);
+                let dim = |s: &str| RichText::new(s.to_string()).color(th().text_dim);
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(8.0);
                     ui.label(dim("Zet breakpoints door in de kantlijn te klikken (of Ctrl+F8). Start daarna met 'Bestand debuggen' (Shift+F9). Voor PHP-webpagina's: klik 'Luisteren (PHP)' en open je pagina in de browser."));
@@ -2008,7 +2012,7 @@ impl SuosStorm {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("JavaScript (Node.js):").color(TEXT));
+                    ui.label(RichText::new("JavaScript (Node.js):").color(th().text));
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(20.0);
@@ -2020,7 +2024,7 @@ impl SuosStorm {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Xdebug instellen (php.ini):").color(TEXT));
+                    ui.label(RichText::new("Xdebug instellen (php.ini):").color(th().text));
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
@@ -2030,7 +2034,7 @@ impl SuosStorm {
                             self.persist.debug_port
                         ))
                         .monospace()
-                        .color(STRING),
+                        .color(th().string),
                     );
                 });
                 ui.add_space(4.0);
@@ -2042,7 +2046,7 @@ impl SuosStorm {
                     ui.add_space(6.0);
                     ui.separator();
                     for o in &self.dbg.output {
-                        ui.label(RichText::new(o).monospace().color(TEXT));
+                        ui.label(RichText::new(o).monospace().color(th().text));
                     }
                 }
             });
@@ -2056,14 +2060,14 @@ impl SuosStorm {
                 let fw = (avail.x * 0.28).clamp(200.0, 420.0);
                 ui.allocate_ui_with_layout(vec2(fw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
                     ui.set_width(fw);
-                    ui.label(RichText::new("  Frames").small().color(TEXT_DIM));
+                    ui.label(RichText::new("  Frames").small().color(th().text_dim));
                     egui::ScrollArea::vertical().id_source("dbg_frames").auto_shrink([false, false]).show(ui, |ui| {
                         for f in &self.dbg.stack {
                             let sel = f.level == self.dbg.frame;
                             let name = f.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             // interne frames (bijv. node:internal/…) hebben geen bestand: grijs tonen
                             let local = f.file.is_file();
-                            let col = if sel { Color32::WHITE } else if local { TEXT } else { TEXT_DIM };
+                            let col = if sel { th().heading } else if local { th().text } else { th().text_dim };
                             let txt = RichText::new(format!("{}  {name}:{}", f.func, f.line)).color(col);
                             let r = ui.selectable_label(sel, txt).on_hover_text(f.file.display().to_string());
                             if r.clicked() {
@@ -2080,10 +2084,10 @@ impl SuosStorm {
                 let vw = (avail.x - fw) * 0.55;
                 ui.allocate_ui_with_layout(vec2(vw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
                     ui.set_width(vw);
-                    ui.label(RichText::new("  Variabelen").small().color(TEXT_DIM));
+                    ui.label(RichText::new("  Variabelen").small().color(th().text_dim));
                     egui::ScrollArea::both().id_source("dbg_vars").auto_shrink([false, false]).show(ui, |ui| {
                         if self.dbg.vars.is_empty() && self.dbg.paused() {
-                            ui.label(RichText::new("  (geen variabelen)").color(TEXT_DIM));
+                            ui.label(RichText::new("  (geen variabelen)").color(th().text_dim));
                         }
                         let vars = self.dbg.vars.clone();
                         for v in &vars {
@@ -2094,7 +2098,7 @@ impl SuosStorm {
                 ui.separator();
                 // ── evalueren + uitvoer
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Evalueren").small().color(TEXT_DIM));
+                    ui.label(RichText::new("Evalueren").small().color(th().text_dim));
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.dbg_eval)
                             .hint_text("expressie, bijv. $user->naam")
@@ -2108,20 +2112,20 @@ impl SuosStorm {
                     }
                     egui::ScrollArea::vertical().id_source("dbg_eval").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
                         for (e, res) in &self.dbg.evals {
-                            ui.label(RichText::new(format!("» {e}")).monospace().color(TEXT_DIM));
+                            ui.label(RichText::new(format!("» {e}")).monospace().color(th().text_dim));
                             match res {
                                 Ok(v) => {
                                     ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
                                 }
                                 Err(m) => {
-                                    ui.label(RichText::new(m).monospace().color(ERR));
+                                    ui.label(RichText::new(m).monospace().color(th().err));
                                 }
                             }
                         }
                         if !self.dbg.output.is_empty() {
                             ui.separator();
-                            ui.label(RichText::new("Uitvoer").small().color(TEXT_DIM));
-                            ui.label(RichText::new(self.dbg.output.concat()).monospace().color(TEXT));
+                            ui.label(RichText::new("Uitvoer").small().color(th().text_dim));
+                            ui.label(RichText::new(self.dbg.output.concat()).monospace().color(th().text));
                         }
                     });
                 });
@@ -2355,6 +2359,17 @@ impl SuosStorm {
         t.dirty = true;
         t.rev += 1;
         self.set_status(format!("Code opgemaakt ({} wijziging(en))", edits.len()), false);
+    }
+
+    /// Ander thema kiezen: stijl opnieuw instellen en de highlight-caches legen.
+    fn apply_theme(&mut self, ctx: &egui::Context, id: &str) {
+        theme::set(id);
+        self.persist.theme = th().id.to_string();
+        setup_style(ctx);
+        for t in &mut self.tabs {
+            t.hl = None;
+        }
+        ctx.request_repaint();
     }
 
     fn toggle_bottom(&mut self, b: Bottom) {
@@ -3349,7 +3364,7 @@ impl SuosStorm {
             label: a.label().trim_end_matches('…').to_string(),
             detail: a.shortcut().to_string(),
             badge: "›",
-            color: ACCENT2,
+            color: th().accent2,
             target: PTarget::Action(a),
         };
         let file_item = |p: &Path| {
@@ -3371,7 +3386,7 @@ impl SuosStorm {
             label: s.name.clone(),
             detail: format!("regel {}", s.line + 1),
             badge: s.kind.badge(),
-            color: FUNCTION,
+            color: th().function,
             target: PTarget::Line(s.line, 0),
         };
 
@@ -3401,7 +3416,7 @@ impl SuosStorm {
                     label: format!("Ga naar regel {l}, kolom {c}"),
                     detail: String::new(),
                     badge: ":",
-                    color: ACCENT,
+                    color: th().accent,
                     target: PTarget::Line(l.saturating_sub(1), c.saturating_sub(1)),
                 });
             }
@@ -3492,23 +3507,23 @@ impl SuosStorm {
             .default_width(660.0)
             .frame(
                 egui::Frame::window(&ctx.style())
-                    .fill(PANEL)
+                    .fill(th().panel)
                     .inner_margin(Margin::same(10.0))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(0x55, 0x58, 0x5A))),
+                    .stroke(Stroke::new(1.0_f32, th().separator)),
             )
             .show(ctx, |ui| {
                 ui.set_width(660.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Overal zoeken").strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Overal zoeken").strong().color(th().heading));
                     ui.label(
                         RichText::new("bestanden · >acties · @symbolen · :regel")
                             .small()
-                            .color(TEXT_DIM),
+                            .color(th().text_dim),
                     );
                     if indexing {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             ui.spinner();
-                            ui.label(RichText::new("indexeren…").small().color(TEXT_DIM));
+                            ui.label(RichText::new("indexeren…").small().color(th().text_dim));
                         });
                     }
                 });
@@ -3530,7 +3545,7 @@ impl SuosStorm {
                 egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, true]).show(ui, |ui| {
                     if items.is_empty() {
                         ui.add_space(12.0);
-                        ui.label(RichText::new("Niets gevonden").color(TEXT_DIM));
+                        ui.label(RichText::new("Niets gevonden").color(th().text_dim));
                         ui.add_space(12.0);
                     }
                     for (i, it) in items.iter().enumerate() {
@@ -3539,9 +3554,9 @@ impl SuosStorm {
                             ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
                         let p = ui.painter();
                         if i == sel {
-                            p.rect_filled(rect, 4.0, SELECTION);
+                            p.rect_filled(rect, 4.0, th().selection);
                         } else if resp.hovered() {
-                            p.rect_filled(rect, 4.0, Color32::from_rgb(0x46, 0x4A, 0x4D));
+                            p.rect_filled(rect, 4.0, th().popup_hover);
                         }
                         let ic = pos2(rect.left() + 14.0, rect.center().y);
                         if it.badge.is_empty() {
@@ -3549,15 +3564,15 @@ impl SuosStorm {
                         } else {
                             p.text(ic, Align2::CENTER_CENTER, it.badge, FontId::monospace(12.0), it.color);
                         }
-                        let g = p.layout_no_wrap(it.label.clone(), FontId::proportional(14.0), Color32::WHITE);
+                        let g = p.layout_no_wrap(it.label.clone(), FontId::proportional(14.0), th().heading);
                         let lw = g.size().x;
-                        p.galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                        p.galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, th().heading);
                         p.text(
                             pos2(rect.left() + 40.0 + lw, rect.center().y),
                             Align2::LEFT_CENTER,
                             &it.detail,
                             FontId::proportional(12.0),
-                            TEXT_DIM,
+                            th().text_dim,
                         );
                         if resp.clicked() {
                             chosen = Some(i);
@@ -3698,6 +3713,8 @@ impl SuosStorm {
             Some(Action::RenameSymbol)
         } else if k(ca, Key::L) {
             Some(Action::FormatCode)
+        } else if k(ca, Key::T) {
+            Some(Action::NextTheme)
         } else if k(Modifiers::SHIFT, Key::F9) {
             Some(Action::DebugFile)
         } else if k(Modifiers::SHIFT, Key::F8) {
@@ -3869,13 +3886,18 @@ impl SuosStorm {
 
     fn menu_ui(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("menu")
-            .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(6.0, 3.0)))
+            .frame(egui::Frame::none().fill(th().panel).inner_margin(Margin::symmetric(6.0, 3.0)))
             .show(ctx, |ui| {
+                if th().fancy {
+                    let r = ui.max_rect();
+                    let line = Rect::from_min_max(pos2(r.left() - 6.0, r.bottom() + 1.0), pos2(r.right() + 6.0, r.bottom() + 3.0));
+                    deco::neon_line(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("menu_neon"))), line, &th());
+                }
                 egui::menu::bar(ui, |ui| {
                     if let Some(t) = &self.brand.icon {
                         ui.add(egui::Image::new(t).fit_to_exact_size(vec2(20.0, 20.0)));
                     }
-                    ui.label(RichText::new("SuosStorm").strong().color(BRAND_PURPLE));
+                    ui.label(RichText::new("SuosStorm").strong().color(th().brand_purple));
                     ui.add_space(6.0);
                     ui.menu_button("Bestand", |ui| {
                         self.menu_items(
@@ -3885,7 +3907,7 @@ impl SuosStorm {
                         ui.menu_button("Recente projecten", |ui| {
                             let rec = self.persist.recent_projects.clone();
                             if rec.is_empty() {
-                                ui.label(RichText::new("Nog geen projecten").color(TEXT_DIM));
+                                ui.label(RichText::new("Nog geen projecten").color(th().text_dim));
                             }
                             for p in rec {
                                 if ui.button(p.display().to_string()).clicked() {
@@ -3975,6 +3997,15 @@ impl SuosStorm {
                                 Some(Action::RestartLsp),
                             ],
                         );
+                        ui.separator();
+                        ui.menu_button("Thema", |ui| {
+                            for t in theme::THEMES {
+                                if ui.radio(th().id == t.id, t.name).on_hover_text(t.desc).clicked() {
+                                    self.apply_theme(ui.ctx(), t.id);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
                     });
                     ui.menu_button("Git", |ui| {
                         self.menu_items(
@@ -4020,7 +4051,7 @@ impl SuosStorm {
                         let running = self.term.job.is_some();
                         if running {
                             if ui
-                                .add(egui::Button::new(RichText::new("⏹ Stop").color(ERR)))
+                                .add(egui::Button::new(RichText::new("⏹ Stop").color(th().err)))
                                 .on_hover_text("Ctrl+F2")
                                 .clicked()
                             {
@@ -4028,7 +4059,7 @@ impl SuosStorm {
                             }
                         }
                         if ui
-                            .add(egui::Button::new(RichText::new("▶ Uitvoeren").color(OK)))
+                            .add(egui::Button::new(RichText::new("▶ Uitvoeren").color(th().ok)))
                             .on_hover_text("Huidig bestand uitvoeren (Shift+F10)")
                             .clicked()
                         {
@@ -4061,7 +4092,7 @@ impl SuosStorm {
         let mut checkout: Option<String> = None;
         egui::TopBottomPanel::bottom("status")
             .exact_height(24.0)
-            .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(8.0, 3.0)))
+            .frame(egui::Frame::none().fill(th().panel).inner_margin(Margin::symmetric(8.0, 3.0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let msg = match &self.status {
@@ -4071,13 +4102,13 @@ impl SuosStorm {
                         _ => None,
                     };
                     if let Some((m, e)) = msg {
-                        ui.label(RichText::new(m).small().color(if e { ERR } else { TEXT }));
+                        ui.label(RichText::new(m).small().color(if e { th().err } else { th().text }));
                     } else if let Some(r) = &self.root {
-                        ui.label(RichText::new(r.display().to_string()).small().color(TEXT_DIM));
+                        ui.label(RichText::new(r.display().to_string()).small().color(th().text_dim));
                     }
                     if self.index_rx.is_some() {
                         ui.spinner();
-                        ui.label(RichText::new("Indexeren…").small().color(TEXT_DIM));
+                        ui.label(RichText::new("Indexeren…").small().color(th().text_dim));
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         // Git-branch (helemaal rechts, zoals in PhpStorm)
@@ -4092,8 +4123,8 @@ impl SuosStorm {
                             }
                             let branches = self.git.branches.clone();
                             let current = st.branch.clone();
-                            ui.menu_button(RichText::new(label).small().color(TEXT), |ui| {
-                                ui.label(RichText::new("Branches").small().color(TEXT_DIM));
+                            ui.menu_button(RichText::new(label).small().color(th().text), |ui| {
+                                ui.label(RichText::new("Branches").small().color(th().text_dim));
                                 for b in &branches {
                                     let txt = if *b == current { format!("● {b}") } else { format!("   {b}") };
                                     if ui.button(txt).clicked() {
@@ -4116,9 +4147,9 @@ impl SuosStorm {
                         if let Some(t) = self.tabs.get(self.active) {
                             let (l, c) = edit::line_col(&t.text, t.sel.1);
                             let sel_len = t.sel.0.abs_diff(t.sel.1);
-                            let small = |s: String| RichText::new(s).small().color(TEXT);
+                            let small = |s: String| RichText::new(s).small().color(th().text);
                             if t.read_only {
-                                ui.label(RichText::new("Alleen-lezen").small().color(ERR));
+                                ui.label(RichText::new("Alleen-lezen").small().color(th().err));
                             }
                             ui.label(small(if self.persist.use_tabs {
                                 "Tabs".into()
@@ -4131,10 +4162,10 @@ impl SuosStorm {
                             if let Some((key, st)) = &lsp_state {
                                 let name = lsp::spec(key).map(|s| s.name).unwrap_or(key);
                                 let (dot, col, tip) = match st {
-                                    lsp::State::Running => ("●", OK, format!("Taalserver {name} actief")),
-                                    lsp::State::Starting => ("◌", WARN, format!("Taalserver {name} start…")),
-                                    lsp::State::Failed(e) => ("○", ERR, format!("Taalserver {name}: {e}\nKlik voor instellingen")),
-                                    lsp::State::Off => ("○", TEXT_DIM, format!("Taalserver {name} niet gestart")),
+                                    lsp::State::Running => ("●", th().ok, format!("Taalserver {name} actief")),
+                                    lsp::State::Starting => ("◌", th().warn, format!("Taalserver {name} start…")),
+                                    lsp::State::Failed(e) => ("○", th().err, format!("Taalserver {name}: {e}\nKlik voor instellingen")),
+                                    lsp::State::Off => ("○", th().text_dim, format!("Taalserver {name} niet gestart")),
                                 };
                                 let r = ui.add(egui::Label::new(RichText::new(dot).small().color(col)).sense(Sense::click()));
                                 if r.on_hover_text(tip).clicked() {
@@ -4150,10 +4181,10 @@ impl SuosStorm {
                                 let mut job = LayoutJob::default();
                                 let f = FontId::proportional(11.5);
                                 if errs > 0 {
-                                    job.append(&format!("✖ {errs}  "), 0.0, TextFormat { font_id: f.clone(), color: ERR, ..Default::default() });
+                                    job.append(&format!("✖ {errs}  "), 0.0, TextFormat { font_id: f.clone(), color: th().err, ..Default::default() });
                                 }
                                 if warns > 0 {
-                                    job.append(&format!("⚠ {warns}"), 0.0, TextFormat { font_id: f, color: WARN, ..Default::default() });
+                                    job.append(&format!("⚠ {warns}"), 0.0, TextFormat { font_id: f, color: th().warn, ..Default::default() });
                                 }
                                 let r = ui.add(egui::Label::new(job).sense(Sense::click()));
                                 if r.on_hover_text("Problemen (Alt+6) — F2 springt naar het volgende").clicked() {
@@ -4183,12 +4214,12 @@ impl SuosStorm {
             .resizable(true)
             .default_width(270.0)
             .width_range(160.0..=600.0)
-            .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(0.0, 4.0)))
+            .frame(egui::Frame::none().fill(th().panel).inner_margin(Margin::symmetric(0.0, 4.0)))
             .show(ctx, |ui| {
                 let mut acts: Vec<TreeAct> = Vec::new();
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Project").strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Project").strong().color(th().heading));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(6.0);
                         if self.root.is_some() {
@@ -4208,7 +4239,7 @@ impl SuosStorm {
                 let Some(root) = self.root.clone() else {
                     ui.add_space(20.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("Geen project geopend").color(TEXT_DIM));
+                        ui.label(RichText::new("Geen project geopend").color(th().text_dim));
                         ui.add_space(8.0);
                         if ui.button("Map openen…").clicked() {
                             self.pending.push(Action::OpenFolder);
@@ -4270,14 +4301,14 @@ impl SuosStorm {
             .map(|ap| ap == path)
             .unwrap_or(false);
         if selected {
-            p.rect_filled(rect, 0.0, Color32::from_rgb(0x0D, 0x29, 0x3E));
+            p.rect_filled(rect, 0.0, th().tree_sel);
         } else if resp.hovered() {
-            p.rect_filled(rect, 0.0, Color32::from_rgb(0x45, 0x49, 0x4A));
+            p.rect_filled(rect, 0.0, th().hover);
         }
         let x = rect.left() + 8.0 + depth as f32 * 16.0;
         let cy = rect.center().y;
         if is_dir {
-            paint_chevron(p, pos2(x + 4.0, cy), open, TEXT_DIM);
+            paint_chevron(p, pos2(x + 4.0, cy), open, th().text_dim);
             paint_folder_icon(p, pos2(x + 18.0, cy), dim);
         } else {
             paint_file_icon(p, pos2(x + 18.0, cy), Lang::from_path(path));
@@ -4289,15 +4320,15 @@ impl SuosStorm {
             self.git.by_path.get(&git::path_key(path)).copied()
         };
         let col = if dim {
-            TEXT_DIM
+            th().text_dim
         } else if let Some(c) = change {
             change_color(c)
         } else if dirty {
-            ACCENT
+            th().accent
         } else if is_active {
-            Color32::WHITE
+            th().heading
         } else {
-            TEXT
+            th().text
         };
         p.text(pos2(x + 30.0, cy), Align2::LEFT_CENTER, name, FontId::proportional(13.5), col);
         resp
@@ -4414,11 +4445,11 @@ impl SuosStorm {
             .resizable(true)
             .default_width(230.0)
             .width_range(140.0..=500.0)
-            .frame(egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(0.0, 4.0)))
+            .frame(egui::Frame::none().fill(th().panel).inner_margin(Margin::symmetric(0.0, 4.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Structuur").strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Structuur").strong().color(th().heading));
                 });
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
@@ -4431,7 +4462,7 @@ impl SuosStorm {
                 ui.add_space(4.0);
                 let Some(tab) = self.tabs.get_mut(self.active) else {
                     ui.add_space(10.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Geen bestand open").color(TEXT_DIM)));
+                    ui.vertical_centered(|ui| ui.label(RichText::new("Geen bestand open").color(th().text_dim)));
                     return;
                 };
                 let stale = tab.outline.as_ref().map(|o| o.0 != tab.rev).unwrap_or(true);
@@ -4453,7 +4484,7 @@ impl SuosStorm {
                     if syms.is_empty() {
                         ui.add_space(10.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("Geen structuur gevonden").color(TEXT_DIM))
+                            ui.label(RichText::new("Geen structuur gevonden").color(th().text_dim))
                         });
                     }
                     for (i, s) in syms.iter().enumerate() {
@@ -4464,16 +4495,16 @@ impl SuosStorm {
                             ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                         let p = ui.painter();
                         if Some(i) == current {
-                            p.rect_filled(rect, 0.0, Color32::from_rgb(0x0D, 0x29, 0x3E));
+                            p.rect_filled(rect, 0.0, th().tree_sel);
                         } else if resp.hovered() {
-                            p.rect_filled(rect, 0.0, Color32::from_rgb(0x45, 0x49, 0x4A));
+                            p.rect_filled(rect, 0.0, th().hover);
                         }
                         let x = rect.left() + 10.0 + s.depth as f32 * 14.0;
                         let col = match s.kind {
-                            structure::SymKind::Method | structure::SymKind::Function => FUNCTION,
-                            structure::SymKind::Heading => ACCENT,
-                            structure::SymKind::Selector => TAG,
-                            _ => TYPE,
+                            structure::SymKind::Method | structure::SymKind::Function => th().function,
+                            structure::SymKind::Heading => th().accent,
+                            structure::SymKind::Selector => th().tag,
+                            _ => th().typ,
                         };
                         let c = pos2(x + 7.0, rect.center().y);
                         p.circle_filled(c, 7.0, col.gamma_multiply(0.25));
@@ -4483,7 +4514,7 @@ impl SuosStorm {
                             Align2::LEFT_CENTER,
                             &s.name,
                             FontId::proportional(13.0),
-                            TEXT,
+                            th().text,
                         );
                         if resp.clicked() {
                             goto = Some(s.line);
@@ -4509,9 +4540,9 @@ impl SuosStorm {
             .resizable(true)
             .default_height(220.0)
             .height_range(100.0..=700.0)
-            .frame(egui::Frame::none().fill(EDITOR_BG).inner_margin(Margin::same(0.0)))
+            .frame(egui::Frame::none().fill(th().editor_bg).inner_margin(Margin::same(0.0)))
             .show(ctx, |ui| {
-                egui::Frame::none().fill(PANEL).inner_margin(Margin::symmetric(6.0, 2.0)).show(ui, |ui| {
+                egui::Frame::none().fill(th().panel).inner_margin(Margin::symmetric(6.0, 2.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut self.bottom, Bottom::Terminal, "Terminal");
                         ui.selectable_value(&mut self.bottom, Bottom::Find, "Zoeken in bestanden");
@@ -4522,9 +4553,9 @@ impl SuosStorm {
                         let gl = if ng > 0 { format!("Git ({ng})") } else { "Git".into() };
                         ui.selectable_value(&mut self.bottom, Bottom::Git, gl);
                         let dl = if self.dbg.paused() {
-                            RichText::new("Debug ●").color(WARN)
+                            RichText::new("Debug ●").color(th().warn)
                         } else if self.dbg.session() {
-                            RichText::new("Debug ●").color(OK)
+                            RichText::new("Debug ●").color(th().ok)
                         } else {
                             RichText::new("Debug")
                         };
@@ -4592,7 +4623,7 @@ impl SuosStorm {
             if all.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    ui.label(RichText::new("Geen problemen gevonden.").color(TEXT_DIM));
+                    ui.label(RichText::new("Geen problemen gevonden.").color(th().text_dim));
                 });
                 let off: Vec<&str> = lsp::SERVERS
                     .iter()
@@ -4605,7 +4636,7 @@ impl SuosStorm {
                         ui.label(
                             RichText::new(format!("Niet actief: {} — zie Instellingen → Taalservers", off.join(", ")))
                                 .small()
-                                .color(TEXT_DIM),
+                                .color(th().text_dim),
                         );
                     });
                 }
@@ -4621,24 +4652,24 @@ impl SuosStorm {
                     ui.add_space(6.0);
                     paint_file_icon(ui.painter(), ui.cursor().min + vec2(6.0, 9.0), Lang::from_path(path));
                     ui.add_space(16.0);
-                    ui.label(RichText::new(name).strong().color(Color32::WHITE));
-                    ui.label(RichText::new(format!("{}", ds.len())).small().color(TEXT_DIM));
+                    ui.label(RichText::new(name).strong().color(th().heading));
+                    ui.label(RichText::new(format!("{}", ds.len())).small().color(th().text_dim));
                 });
                 for d in ds {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(0x32, 0x35, 0x37));
+                        ui.painter().rect_filled(rect, 0.0, th().hover);
                     }
                     let p = ui.painter();
                     p.text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, sev_icon(d.severity), FontId::proportional(12.0), sev_color(d.severity));
                     let msg: String = d.message.lines().next().unwrap_or("").chars().take(220).collect();
-                    let r = p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(13.0), TEXT);
+                    let r = p.text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(13.0), th().text);
                     p.text(
                         pos2(r.right() + 10.0, rect.center().y),
                         Align2::LEFT_CENTER,
                         format!("{} :{}:{}", d.source, d.line + 1, d.col + 1),
                         FontId::proportional(11.5),
-                        TEXT_DIM,
+                        th().text_dim,
                     );
                     let resp = resp.on_hover_text(&d.message);
                     if resp.clicked() {
@@ -4659,7 +4690,7 @@ impl SuosStorm {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                ui.label(RichText::new("Open een projectmap om git te gebruiken.").color(TEXT_DIM));
+                ui.label(RichText::new("Open een projectmap om git te gebruiken.").color(th().text_dim));
             });
             return;
         }
@@ -4669,9 +4700,9 @@ impl SuosStorm {
                 ui.add_space(10.0);
                 if !self.git.checked_root {
                     ui.spinner();
-                    ui.label(RichText::new("Git-status ophalen…").color(TEXT_DIM));
+                    ui.label(RichText::new("Git-status ophalen…").color(th().text_dim));
                 } else {
-                    ui.label(RichText::new("Deze map is geen git-repository.").color(TEXT_DIM));
+                    ui.label(RichText::new("Deze map is geen git-repository.").color(th().text_dim));
                     if ui.button("Git-repository aanmaken").clicked() {
                         self.pending.push(Action::GitInit);
                     }
@@ -4700,18 +4731,18 @@ impl SuosStorm {
                     if let Some(u) = &st.upstream {
                         b.push_str(&format!("  → {u}"));
                     }
-                    ui.label(RichText::new(b).color(Color32::WHITE));
+                    ui.label(RichText::new(b).color(th().heading));
                     if st.ahead > 0 {
-                        ui.label(RichText::new(format!("↑{}", st.ahead)).color(OK)).on_hover_text("Commits om te pushen");
+                        ui.label(RichText::new(format!("↑{}", st.ahead)).color(th().ok)).on_hover_text("Commits om te pushen");
                     }
                     if st.behind > 0 {
-                        ui.label(RichText::new(format!("↓{}", st.behind)).color(WARN)).on_hover_text("Commits om te pullen");
+                        ui.label(RichText::new(format!("↓{}", st.behind)).color(th().warn)).on_hover_text("Commits om te pullen");
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(4.0);
                         if let Some(b) = &busy {
                             ui.spinner();
-                            ui.label(RichText::new(format!("{b}…")).small().color(TEXT_DIM));
+                            ui.label(RichText::new(format!("{b}…")).small().color(th().text_dim));
                         } else {
                             if ui.small_button("Push").on_hover_text("Ctrl+Shift+K").clicked() {
                                 self.pending.push(Action::GitPush);
@@ -4732,14 +4763,14 @@ impl SuosStorm {
                     if files.is_empty() {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
-                            ui.label(RichText::new("Geen wijzigingen.").color(TEXT_DIM));
+                            ui.label(RichText::new("Geen wijzigingen.").color(th().text_dim));
                         });
                     } else {
                         let all = self.git.unchecked.is_empty();
                         let mut all_v = all;
                         ui.horizontal(|ui| {
                             ui.add_space(4.0);
-                            if ui.checkbox(&mut all_v, RichText::new(format!("Wijzigingen ({})", files.len())).color(TEXT)).changed() {
+                            if ui.checkbox(&mut all_v, RichText::new(format!("Wijzigingen ({})", files.len())).color(th().text)).changed() {
                                 if all_v {
                                     self.git.unchecked.clear();
                                 } else {
@@ -4771,10 +4802,10 @@ impl SuosStorm {
                             }
                             let r = ui.add(egui::Label::new(txt).sense(Sense::click()));
                             if !dir.is_empty() {
-                                ui.label(RichText::new(dir).small().color(TEXT_DIM));
+                                ui.label(RichText::new(dir).small().color(th().text_dim));
                             }
                             if let Some(o) = &f.orig {
-                                ui.label(RichText::new(format!("← {o}")).small().color(TEXT_DIM));
+                                ui.label(RichText::new(format!("← {o}")).small().color(th().text_dim));
                             }
                             if r.clicked() {
                                 diff_for = Some(f.clone());
@@ -4816,7 +4847,7 @@ impl SuosStorm {
                 ui.horizontal(|ui| {
                     let n = files.iter().filter(|f| !self.git.unchecked.contains(&f.path)).count();
                     let enabled = busy.is_none() && n > 0;
-                    if ui.add_enabled(enabled, egui::Button::new(RichText::new(format!("Commit ({n})")).color(Color32::WHITE)).fill(Color32::from_rgb(0x36, 0x5E, 0x9D))).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new(RichText::new(format!("Commit ({n})")).color(Color32::WHITE)).fill(th().widget_active)).clicked() {
                         do_commit = Some(false);
                     }
                     if ui.add_enabled(enabled, egui::Button::new("Commit en push")).clicked() {
@@ -4834,42 +4865,42 @@ impl SuosStorm {
                 let font = FontId::monospace((self.persist.font_size - 1.5).max(9.0));
                 egui::ScrollArea::both().id_source("git_diff").auto_shrink([false, false]).show(ui, |ui| {
                     if let Some((p, d)) = &self.git.diff {
-                        ui.label(RichText::new(p).strong().color(Color32::WHITE));
+                        ui.label(RichText::new(p).strong().color(th().heading));
                         ui.add_space(2.0);
                         let mut job = LayoutJob::default();
                         for line in d.lines().take(5000) {
                             let col = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
-                                TEXT_DIM
+                                th().text_dim
                             } else if line.starts_with('+') {
-                                GIT_ADDED
+                                th().git_added
                             } else if line.starts_with('-') {
-                                GIT_UNTRACKED
+                                th().git_untracked
                             } else if line.starts_with("@@") {
-                                INFO
+                                th().info
                             } else {
-                                TEXT
+                                th().text
                             };
                             let bg = if line.starts_with('+') && !line.starts_with("+++") {
-                                Color32::from_rgb(0x2C, 0x3A, 0x2C)
+                                th().diff_add_bg
                             } else if line.starts_with('-') && !line.starts_with("---") {
-                                Color32::from_rgb(0x40, 0x2C, 0x2C)
+                                th().diff_del_bg
                             } else {
                                 Color32::TRANSPARENT
                             };
                             job.append(&format!("{line}\n"), 0.0, TextFormat { font_id: font.clone(), color: col, background: bg, ..Default::default() });
                         }
                         if d.trim().is_empty() {
-                            ui.label(RichText::new("Geen verschillen (bijv. alleen regeleinden of rechten).").color(TEXT_DIM));
+                            ui.label(RichText::new("Geen verschillen (bijv. alleen regeleinden of rechten).").color(th().text_dim));
                         } else {
                             ui.label(job);
                         }
                     } else if self.git.diff_rx.is_some() {
                         ui.spinner();
                     } else if self.git.log.is_empty() {
-                        ui.label(RichText::new("Klik op een bestand om de verschillen te zien. Dubbelklik om het te openen.").color(TEXT_DIM));
+                        ui.label(RichText::new("Klik op een bestand om de verschillen te zien. Dubbelklik om het te openen.").color(th().text_dim));
                     } else {
                         for (l, err) in self.git.log.iter().rev().take(40) {
-                            ui.label(RichText::new(l).monospace().color(if *err { ERR } else { TEXT_DIM }));
+                            ui.label(RichText::new(l).monospace().color(if *err { th().err } else { th().text_dim }));
                         }
                     }
                 });
@@ -4912,10 +4943,10 @@ impl SuosStorm {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (s, k) in &self.term.lines[range] {
                     let col = match k {
-                        TLine::Cmd => ACCENT,
-                        TLine::Out => TEXT,
-                        TLine::Err => ERR,
-                        TLine::Info => TEXT_DIM,
+                        TLine::Cmd => th().accent,
+                        TLine::Out => th().text,
+                        TLine::Err => th().err,
+                        TLine::Info => th().text_dim,
                     };
                     ui.add(
                         egui::Label::new(RichText::new(s).font(font.clone()).color(col))
@@ -4931,7 +4962,7 @@ impl SuosStorm {
             } else {
                 cwd
             };
-            ui.label(RichText::new(format!("{short}>")).font(font.clone()).color(ACCENT));
+            ui.label(RichText::new(format!("{short}>")).font(font.clone()).color(th().accent));
             let id = Id::new("term_input");
             let focused = ctx.memory(|m| m.has_focus(id));
             if focused && !self.term.history.is_empty() {
@@ -5008,7 +5039,7 @@ impl SuosStorm {
                     ui.label(
                         RichText::new(format!("{n} resultaten voor ‘{q}’ in {} bestanden", files.len()))
                             .small()
-                            .color(TEXT_DIM),
+                            .color(th().text_dim),
                     );
                 }
             });
@@ -5070,19 +5101,19 @@ impl SuosStorm {
                         ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                     let p = ui.painter();
                     if resp.hovered() {
-                        p.rect_filled(rect, 0.0, Color32::from_rgb(0x3A, 0x3D, 0x3F));
+                        p.rect_filled(rect, 0.0, th().hover);
                     }
                     let rel = root.as_ref().map(|r| project::rel(r, &h.path)).unwrap_or_default();
                     let loc = format!("{rel}:{}", h.line + 1);
-                    let g = p.layout_no_wrap(loc, FontId::proportional(12.5), ACCENT);
+                    let g = p.layout_no_wrap(loc, FontId::proportional(12.5), th().accent);
                     let w = g.size().x;
-                    p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, ACCENT);
+                    p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, th().accent);
                     p.text(
                         pos2(rect.left() + 22.0 + w, rect.center().y),
                         Align2::LEFT_CENTER,
                         &h.text,
                         FontId::monospace(12.5),
-                        TEXT,
+                        th().text,
                     );
                     if resp.clicked() {
                         open = Some((h.path.clone(), h.line, h.col));
@@ -5101,7 +5132,7 @@ impl SuosStorm {
 
     fn central_ui(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(EDITOR_BG))
+            .frame(egui::Frame::none().fill(th().editor_bg))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 if self.tabs.is_empty() {
@@ -5117,75 +5148,99 @@ impl SuosStorm {
     }
 
     fn welcome_ui(&mut self, ui: &mut egui::Ui) {
+        let t = th();
+        let full = ui.max_rect();
+        // achtergrond: synthwave-zonsondergang met palmbomen (neonthema's)
+        if t.fancy {
+            deco::synthwave(ui.painter(), full, &t);
+        }
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         let avail = ui.available_size();
-        ui.add_space((avail.y * 0.06).max(12.0));
+        ui.add_space((avail.y * 0.05).max(10.0));
         ui.vertical_centered(|ui| {
             // logo (huisstijl); de tekst "SuosStorm" staat al in het logo
             match &self.brand.logo {
-                Some(t) => {
-                    let ts = t.size_vec2();
-                    let w = (avail.x * 0.55).clamp(260.0, 520.0).min((avail.y * 0.45) * ts.x / ts.y);
-                    ui.add(egui::Image::new(t).fit_to_exact_size(vec2(w, w * ts.y / ts.x)));
+                Some(tex) => {
+                    let ts = tex.size_vec2();
+                    let w = (avail.x * 0.5).clamp(240.0, 500.0).min((avail.y * 0.42) * ts.x / ts.y);
+                    ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(w, w * ts.y / ts.x)));
                 }
                 None => {
-                    ui.label(RichText::new("SuosStorm").size(34.0).strong().color(Color32::WHITE));
+                    ui.label(RichText::new("SuosStorm").size(34.0).strong().color(t.heading));
                 }
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new("Snel. Licht. Native.").size(15.0).color(BRAND_BLUE));
-            ui.add_space(18.0);
-            ui.horizontal(|ui| {
-                let w = 3.0 * 150.0 + 2.0 * 6.0;
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                if ui.add_sized([150.0, 34.0], egui::Button::new("Map openen…")).clicked() {
-                    self.pending.push(Action::OpenFolder);
-                }
-                if ui.add_sized([150.0, 34.0], egui::Button::new("Bestand openen…")).clicked() {
-                    self.pending.push(Action::OpenFile);
-                }
-                if ui.add_sized([150.0, 34.0], egui::Button::new("Nieuw bestand")).clicked() {
-                    self.pending.push(Action::NewFile);
-                }
-            });
-            ui.add_space(22.0);
-            let rec: Vec<PathBuf> =
-                self.persist.recent_projects.iter().filter(|p| p.is_dir()).take(6).cloned().collect();
-            if !rec.is_empty() {
-                ui.label(RichText::new("Recente projecten").strong().color(TEXT));
-                for p in rec {
-                    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let r = ui.add(
-                        egui::Label::new(
-                            RichText::new(format!("{name}   {}", p.display())).color(ACCENT),
-                        )
-                        .sense(Sense::click()),
-                    );
-                    if r.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            ui.add_space(14.0);
+            // inhoud op een (half)doorzichtig paneel, zodat het leesbaar blijft boven de scène
+            let frame = egui::Frame::none()
+                .fill(if t.fancy { alpha(t.panel_dark, 225) } else { Color32::TRANSPARENT })
+                .stroke(if t.fancy { Stroke::new(1.0_f32, alpha(t.accent, 120)) } else { Stroke::NONE })
+                .rounding(14.0)
+                .inner_margin(Margin::symmetric(22.0, 16.0));
+            frame.show(ui, |ui| {
+                ui.set_max_width(560.0);
+                ui.vertical_centered(|ui| {
+                    // tagline in het paneel (op de zon zelf is hij niet leesbaar)
+                    let tag = RichText::new("Snel. Licht. Native.").size(16.0).strong().color(if t.fancy { t.accent2 } else { t.brand_blue });
+                    ui.label(tag);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let w = 3.0 * 150.0 + 2.0 * 8.0;
+                        ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let big = |s: &str| egui::Button::new(RichText::new(s).size(14.0)).min_size(vec2(150.0, 36.0));
+                        if ui.add(big("Map openen…")).clicked() {
+                            self.pending.push(Action::OpenFolder);
+                        }
+                        if ui.add(big("Bestand openen…")).clicked() {
+                            self.pending.push(Action::OpenFile);
+                        }
+                        if ui.add(big("Nieuw bestand")).clicked() {
+                            self.pending.push(Action::NewFile);
+                        }
+                    });
+                    let rec: Vec<PathBuf> =
+                        self.persist.recent_projects.iter().filter(|p| p.is_dir()).take(6).cloned().collect();
+                    if !rec.is_empty() {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("Recente projecten").strong().color(t.heading));
+                        ui.add_space(2.0);
+                        for p in rec {
+                            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let mut job = LayoutJob::default();
+                            job.append(&name, 0.0, TextFormat { font_id: FontId::proportional(14.0), color: t.accent, ..Default::default() });
+                            job.append(
+                                &format!("   {}", p.display()),
+                                0.0,
+                                TextFormat { font_id: FontId::proportional(12.0), color: t.text_dim, ..Default::default() },
+                            );
+                            let r = ui.add(egui::Label::new(job).sense(Sense::click()));
+                            if r.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if r.clicked() {
+                                self.pending_project = Some(p);
+                            }
+                        }
                     }
-                    if r.clicked() {
-                        self.pending_project = Some(p);
-                    }
-                }
-                ui.add_space(18.0);
-            }
-            let tips = [
-                ("Overal zoeken", "Shift Shift"),
-                ("Actie zoeken", "Ctrl+Shift+A"),
-                ("Zoeken in bestanden", "Ctrl+Shift+F"),
-                ("Terminal", "Alt+F12"),
-                ("Bestand uitvoeren", "Shift+F10"),
-            ];
-            egui::Grid::new("tips").num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
-                for (a, b) in tips {
-                    ui.label(RichText::new(a).color(TEXT_DIM));
-                    ui.label(RichText::new(b).color(ACCENT).monospace());
-                    ui.end_row();
-                }
+                    ui.add_space(14.0);
+                    let tips = [
+                        ("Overal zoeken", "Shift Shift"),
+                        ("Actie zoeken", "Ctrl+Shift+A"),
+                        ("Zoeken in bestanden", "Ctrl+Shift+F"),
+                        ("Terminal", "Alt+F12"),
+                        ("Thema wisselen", "Ctrl+Alt+T"),
+                    ];
+                    egui::Grid::new("tips").num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
+                        for (a, b) in tips {
+                            ui.label(RichText::new(a).color(t.text_dim));
+                            ui.label(RichText::new(b).color(if t.fancy { t.accent2 } else { t.accent }).monospace());
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Tip: sleep een map of bestand op dit venster om het te openen.").small().color(t.text_dim));
+                });
             });
-            ui.add_space(10.0);
-            ui.label(RichText::new("Tip: sleep een map of bestand op dit venster om het te openen.").small().color(TEXT_DIM));
         });
     }
 
@@ -5199,7 +5254,7 @@ impl SuosStorm {
         }
         let mut acts: Vec<TA> = Vec::new();
         let h = 30.0;
-        egui::Frame::none().fill(PANEL).show(ui, |ui| {
+        egui::Frame::none().fill(th().panel).show(ui, |ui| {
             ui.set_min_height(h);
             egui::ScrollArea::horizontal()
                 .id_source("tabs_scroll")
@@ -5211,30 +5266,31 @@ impl SuosStorm {
                             let active = i == self.active;
                             let title = if t.dirty { format!("{} *", t.title()) } else { t.title() };
                             let font = FontId::proportional(13.0);
-                            let col = if active { Color32::WHITE } else { TEXT };
+                            let col = if active { th().heading } else { th().text };
                             let g = ui.painter().layout_no_wrap(title, font, col);
                             let w = g.size().x + 54.0;
                             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
                             let p = ui.painter();
                             let hovered = resp.hovered();
                             let bg = if active {
-                                EDITOR_BG
+                                th().editor_bg
                             } else if hovered {
-                                Color32::from_rgb(0x46, 0x4A, 0x4D)
+                                th().popup_hover
                             } else {
-                                PANEL
+                                th().panel
                             };
                             p.rect_filled(rect, 0.0, bg);
                             if active {
-                                p.rect_filled(
-                                    Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.5), rect.max),
-                                    0.0,
-                                    ACCENT,
-                                );
+                                let bar = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.5), rect.max);
+                                if th().fancy {
+                                    deco::hgradient(p, bar, &th().grad);
+                                } else {
+                                    p.rect_filled(bar, 0.0, th().accent);
+                                }
                             }
                             p.line_segment(
                                 [rect.right_top(), rect.right_bottom()],
-                                Stroke::new(1.0, BORDER),
+                                Stroke::new(1.0_f32, th().border),
                             );
                             paint_file_icon(p, pos2(rect.left() + 14.0, rect.center().y), t.lang);
                             p.galley(pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, col);
@@ -5246,10 +5302,10 @@ impl SuosStorm {
                                 .map(|pp| xr.contains(pp))
                                 .unwrap_or(false);
                             if over_x {
-                                p.rect_filled(xr, 3.0, Color32::from_rgb(0x58, 0x5C, 0x5F));
+                                p.rect_filled(xr, 3.0, th().widget_hover);
                             }
                             if active || hovered {
-                                paint_cross(p, xc, if over_x { Color32::WHITE } else { TEXT_DIM });
+                                paint_cross(p, xc, if over_x { th().heading } else { th().text_dim });
                             }
                             if resp.clicked() {
                                 if over_x {
@@ -5341,7 +5397,7 @@ impl SuosStorm {
         let mut repall = false;
         let mut close = false;
         egui::Frame::none()
-            .fill(PANEL_DARK)
+            .fill(th().panel_dark)
             .inner_margin(Margin::symmetric(8.0, 5.0))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
@@ -5388,7 +5444,7 @@ impl SuosStorm {
                     ui.label(
                         RichText::new(info)
                             .small()
-                            .color(if count == 0 && !self.find.query.is_empty() { ERR } else { TEXT_DIM }),
+                            .color(if count == 0 && !self.find.query.is_empty() { th().err } else { th().text_dim }),
                     );
                     if ui.small_button("↑").on_hover_text("Vorige (Shift+Enter)").clicked() {
                         prev = true;
@@ -5529,7 +5585,7 @@ impl SuosStorm {
         let font_l = font.clone();
         let hidden_l = hidden_lines.clone();
         let mut layouter = |ui: &egui::Ui, s: &str, _w: f32| {
-            let key = hash_of(&(s, lang, &find_q, font_key, &hidden_l));
+            let key = hash_of(&(s, lang, &find_q, font_key, &hidden_l, th().id));
             let stale = hl.as_ref().map(|(k, _)| *k != key).unwrap_or(true);
             if stale {
                 // bytebereiken uit de tekst die egui nu meegeeft (kan net bewerkt zijn)
@@ -5600,7 +5656,7 @@ impl SuosStorm {
                             pos2(clip.left(), y),
                             pos2(clip.right().max(gpos.x + row.rect.max.x), y + row.rect.height()),
                         );
-                        ui.painter().set(bg_idx, Shape::rect_filled(r, 0.0, CUR_LINE));
+                        ui.painter().set(bg_idx, Shape::rect_filled(r, 0.0, th().cur_line));
                     }
                     // regel waar de debugger staat
                     if let Some((el, top)) = exec_line {
@@ -5610,7 +5666,7 @@ impl SuosStorm {
                                 pos2(clip.left(), y),
                                 pos2(clip.right().max(gpos.x + row.rect.max.x), y + row.rect.height()),
                             );
-                            let c = if top { Color32::from_rgb(0x2D, 0x4B, 0x73) } else { Color32::from_rgb(0x3A, 0x3F, 0x4E) };
+                            let c = if top { th().exec_line } else { th().exec_line_other };
                             ui.painter().set(exec_idx, Shape::rect_filled(r, 0.0, c));
                         }
                     }
@@ -5643,8 +5699,8 @@ impl SuosStorm {
                             pos2(gpos.x + row.rect.max.x + 6.0, y + 2.0),
                             vec2(cw * 3.0, (row.rect.height() - 4.0).max(4.0)),
                         );
-                        ui.painter().rect_filled(r, 3.0, Color32::from_rgb(0x3B, 0x41, 0x4D));
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "⋯", font.clone(), TEXT_DIM);
+                        ui.painter().rect_filled(r, 3.0, th().widget);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "⋯", font.clone(), th().text_dim);
                     }
 
                     // bijpassende haakjes
@@ -5658,7 +5714,7 @@ impl SuosStorm {
                                         pos2(gpos.x + x, gpos.y + row.rect.min.y),
                                         vec2(cw, row.rect.height()),
                                     );
-                                    ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_rgb(0x7A, 0x88, 0x96)));
+                                    ui.painter().rect_stroke(r, 2.0, Stroke::new(1.0_f32, th().bracket));
                                 }
                             }
                         }
@@ -5723,7 +5779,7 @@ impl SuosStorm {
                                         let x0 = gpos.x + row.glyphs[ws].pos.x;
                                         let x1 = gpos.x + row.glyphs.get(we).map(|g| g.pos.x).unwrap_or(row.rect.max.x);
                                         let y = gpos.y + row.rect.max.y - 1.0;
-                                        ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, ACCENT));
+                                        ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0_f32, th().accent));
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
                                 }
@@ -5743,10 +5799,10 @@ impl SuosStorm {
                         pos2(clip.left() + gutter_w, clip.bottom()),
                     );
                     let painter = ui.painter_at(gutter);
-                    painter.rect_filled(gutter, 0.0, GUTTER);
+                    painter.rect_filled(gutter, 0.0, th().gutter);
                     painter.line_segment(
                         [gutter.right_top(), gutter.right_bottom()],
-                        Stroke::new(1.0, Color32::from_rgb(0x3A, 0x3C, 0x3E)),
+                        Stroke::new(1.0_f32, th().separator),
                     );
                     let gfont = FontId::monospace((font.size - 1.0).max(8.0));
                     for (i, row) in galley.rows.iter().enumerate() {
@@ -5764,7 +5820,7 @@ impl SuosStorm {
                         // in-/uitklappijltje
                         if let Some(&is_folded) = fold_starts.get(&i) {
                             let c = pos2(gutter.right() - 15.0, y + row.rect.height() / 2.0);
-                            let col = if is_folded { ACCENT } else { Color32::from_rgb(0x6E, 0x72, 0x76) };
+                            let col = if is_folded { th().accent } else { th().gutter_text };
                             let pts = if is_folded {
                                 vec![pos2(c.x - 2.5, c.y - 4.0), pos2(c.x + 3.0, c.y), pos2(c.x - 2.5, c.y + 4.0)]
                             } else {
@@ -5773,29 +5829,29 @@ impl SuosStorm {
                             painter.add(Shape::convex_polygon(pts, col, Stroke::NONE));
                         }
                         let col = match line_sev.get(&i) {
-                            Some(1) => ERR,
-                            Some(2) => WARN,
-                            _ if i == cur_line => GUTTER_ACTIVE,
-                            _ => GUTTER_TEXT,
+                            Some(1) => th().err,
+                            Some(2) => th().warn,
+                            _ if i == cur_line => th().gutter_active,
+                            _ => th().gutter_text,
                         };
                         let cy = y + row.rect.height() / 2.0;
                         if bp_lines.contains(&i) {
-                            painter.circle_filled(pos2(gutter.left() + 10.0, cy), 5.5, Color32::from_rgb(0xDB, 0x5C, 0x5C));
+                            painter.circle_filled(pos2(gutter.left() + 10.0, cy), 5.5, th().breakpoint);
                         }
                         if let Some((el, top)) = exec_line {
                             if el == i {
                                 let x = gutter.left() + 5.0;
-                                let c = if top { Color32::from_rgb(0xF2, 0xC5, 0x5C) } else { TEXT_DIM };
+                                let c = if top { th().exec_arrow } else { th().text_dim };
                                 painter.add(Shape::convex_polygon(
                                     vec![pos2(x, cy - 5.0), pos2(x + 6.0, cy - 5.0), pos2(x + 11.0, cy), pos2(x + 6.0, cy + 5.0), pos2(x, cy + 5.0)],
                                     c,
-                                    Stroke::new(1.0, Color32::from_black_alpha(120)),
+                                    Stroke::new(1.0_f32, Color32::from_black_alpha(120)),
                                 ));
                             }
                         }
                         match gmarks.get(&i) {
                             Some(git::Mark::Added) | Some(git::Mark::Modified) => {
-                                let c = if gmarks.get(&i) == Some(&git::Mark::Added) { GIT_ADDED } else { GIT_MODIFIED };
+                                let c = if gmarks.get(&i) == Some(&git::Mark::Added) { th().git_added } else { th().git_modified };
                                 painter.rect_filled(
                                     Rect::from_min_size(pos2(gutter.right() - 5.0, y), vec2(3.0, row.rect.height())),
                                     0.0,
@@ -5806,7 +5862,7 @@ impl SuosStorm {
                                 let x = gutter.right() - 6.0;
                                 painter.add(Shape::convex_polygon(
                                     vec![pos2(x, y - 3.5), pos2(x + 5.0, y), pos2(x, y + 3.5)],
-                                    GIT_DELETED,
+                                    th().git_deleted,
                                     Stroke::NONE,
                                 ));
                             }
@@ -5978,21 +6034,21 @@ impl SuosStorm {
                         .interactable(false)
                         .show(&ctx, |ui| {
                             egui::Frame::popup(ui.style())
-                                .fill(Color32::from_rgb(0x3C, 0x3F, 0x41))
+                                .fill(th().popup)
                                 .inner_margin(Margin::same(8.0))
                                 .show(ui, |ui| {
                                     ui.set_max_width(560.0);
                                     if let Some(v) = &dbg_val {
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.label(RichText::new(&v.name).monospace().color(VARIABLE));
-                                            ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+                                            ui.label(RichText::new(&v.name).monospace().color(th().variable));
+                                            ui.label(RichText::new("=").monospace().color(th().text_dim));
                                             ui.label(RichText::new(v.summary()).monospace().color(value_color(v)));
                                         });
                                         for c in v.children.iter().take(20) {
                                             ui.horizontal(|ui| {
                                                 ui.add_space(14.0);
-                                                ui.label(RichText::new(&c.name).monospace().color(VARIABLE));
-                                                ui.label(RichText::new("=").monospace().color(TEXT_DIM));
+                                                ui.label(RichText::new(&c.name).monospace().color(th().variable));
+                                                ui.label(RichText::new("=").monospace().color(th().text_dim));
                                                 ui.label(RichText::new(c.summary()).monospace().color(value_color(c)));
                                             });
                                         }
@@ -6028,7 +6084,7 @@ impl SuosStorm {
                 .fixed_pos(pos + vec2(-4.0, 2.0))
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style())
-                        .fill(Color32::from_rgb(0x3C, 0x3F, 0x41))
+                        .fill(th().popup)
                         .inner_margin(Margin::same(3.0))
                         .show(ui, |ui| {
                             ui.set_min_width(300.0);
@@ -6041,17 +6097,17 @@ impl SuosStorm {
                                     );
                                     let p = ui.painter();
                                     if i == sel_i {
-                                        p.rect_filled(rect, 3.0, SELECTION);
+                                        p.rect_filled(rect, 3.0, th().selection);
                                     } else if resp.hovered() {
-                                        p.rect_filled(rect, 3.0, Color32::from_rgb(0x46, 0x4A, 0x4D));
+                                        p.rect_filled(rect, 3.0, th().popup_hover);
                                     }
                                     if !it.badge.is_empty() {
                                         let bc = match it.badge {
-                                            "f" => FUNCTION,
-                                            "v" | "p" => VARIABLE,
-                                            "c" | "C" | "I" | "E" | "s" => TYPE,
-                                            "k" => KEYWORD,
-                                            _ => TEXT_DIM,
+                                            "f" => th().function,
+                                            "v" | "p" => th().variable,
+                                            "c" | "C" | "I" | "E" | "s" => th().typ,
+                                            "k" => th().keyword,
+                                            _ => th().text_dim,
                                         };
                                         p.text(
                                             pos2(rect.left() + 10.0, rect.center().y),
@@ -6061,7 +6117,7 @@ impl SuosStorm {
                                             bc,
                                         );
                                     }
-                                    let col = if it.label.starts_with('$') { VARIABLE } else { TEXT };
+                                    let col = if it.label.starts_with('$') { th().variable } else { th().text };
                                     let lr = p.text(
                                         pos2(rect.left() + 22.0, rect.center().y),
                                         Align2::LEFT_CENTER,
@@ -6079,7 +6135,7 @@ impl SuosStorm {
                                             Align2::RIGHT_CENTER,
                                             d,
                                             FontId::proportional(11.5),
-                                            TEXT_DIM,
+                                            th().text_dim,
                                         );
                                         let _ = (lr, dr);
                                     }
@@ -6115,7 +6171,7 @@ impl SuosStorm {
                 .anchor(Align2::CENTER_CENTER, vec2(0.0, -60.0))
                 .frame(
                     egui::Frame::window(&ctx.style())
-                        .fill(PANEL)
+                        .fill(th().panel)
                         .inner_margin(Margin::same(14.0)),
                 )
         };
@@ -6123,7 +6179,7 @@ impl SuosStorm {
             Dialog::NewEntry { dir, name, is_dir, focus } => {
                 let title = if *is_dir { "Nieuwe map" } else { "Nieuw bestand" };
                 win(title).show(ctx, |ui| {
-                    ui.label(RichText::new(format!("In: {}", dir.display())).small().color(TEXT_DIM));
+                    ui.label(RichText::new(format!("In: {}", dir.display())).small().color(th().text_dim));
                     let r = ui.add(
                         egui::TextEdit::singleline(name)
                             .hint_text(if *is_dir { "mapnaam" } else { "bijv. src/Controller.php" })
@@ -6215,11 +6271,11 @@ impl SuosStorm {
                 win("Verwijderen").show(ctx, |ui| {
                     ui.label(format!("Weet je zeker dat je dit wilt verwijderen?\n{}", path.display()));
                     if path.is_dir() {
-                        ui.label(RichText::new("De map en alle inhoud worden permanent verwijderd.").color(ERR));
+                        ui.label(RichText::new("De map en alle inhoud worden permanent verwijderd.").color(th().err));
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Verwijderen").color(ERR)).clicked() {
+                        if ui.button(RichText::new("Verwijderen").color(th().err)).clicked() {
                             let res = if path.is_dir() {
                                 std::fs::remove_dir_all(&*path)
                             } else {
@@ -6296,7 +6352,7 @@ impl SuosStorm {
             Dialog::GotoLine { input, focus } => {
                 let total = self.tabs.get(self.active).map(|t| edit::line_count(&t.text)).unwrap_or(1);
                 win("Ga naar regel").show(ctx, |ui| {
-                    ui.label(RichText::new(format!("Regel[:kolom] (1–{total})")).small().color(TEXT_DIM));
+                    ui.label(RichText::new(format!("Regel[:kolom] (1–{total})")).small().color(th().text_dim));
                     let r = ui.add(egui::TextEdit::singleline(input).desired_width(220.0));
                     if std::mem::take(focus) {
                         r.request_focus();
@@ -6329,12 +6385,12 @@ impl SuosStorm {
                     });
                     if files.iter().any(|f| f.change == git::Change::Untracked) {
                         ui.add_space(4.0);
-                        ui.label(RichText::new("Let op: niet-geversioneerde bestanden (?) worden verwijderd.").color(WARN));
+                        ui.label(RichText::new("Let op: niet-geversioneerde bestanden (?) worden verwijderd.").color(th().warn));
                     }
-                    ui.label(RichText::new("Dit kan niet ongedaan worden gemaakt.").small().color(TEXT_DIM));
+                    ui.label(RichText::new("Dit kan niet ongedaan worden gemaakt.").small().color(th().text_dim));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button(RichText::new("Terugdraaien").color(ERR)).clicked() {
+                        if ui.button(RichText::new("Terugdraaien").color(th().err)).clicked() {
                             confirm = true;
                         }
                         if ui.button("Annuleren").clicked() {
@@ -6404,7 +6460,7 @@ impl SuosStorm {
             Dialog::NewBranch { name, focus } => {
                 let mut create = false;
                 win("Nieuwe branch").show(ctx, |ui| {
-                    ui.label(RichText::new(format!("Vanaf: {}", self.git.status.branch)).small().color(TEXT_DIM));
+                    ui.label(RichText::new(format!("Vanaf: {}", self.git.status.branch)).small().color(th().text_dim));
                     let r = ui.add(egui::TextEdit::singleline(name).hint_text("bijv. feature/login").desired_width(320.0));
                     if std::mem::take(focus) {
                         r.request_focus();
@@ -6436,7 +6492,7 @@ impl SuosStorm {
                     .map(|p| self.lsp.caps(p).2)
                     .unwrap_or(false);
                 win("Hernoemen").show(ctx, |ui| {
-                    ui.label(RichText::new(format!("'{old}' hernoemen naar:")).color(TEXT));
+                    ui.label(RichText::new(format!("'{old}' hernoemen naar:")).color(th().text));
                     let r = ui.add(egui::TextEdit::singleline(name).font(egui::TextStyle::Monospace).desired_width(320.0));
                     if std::mem::take(focus) {
                         r.request_focus();
@@ -6449,7 +6505,7 @@ impl SuosStorm {
                             "Geen taalserver: alleen in dit bestand (buiten strings en commentaar)."
                         })
                         .small()
-                        .color(TEXT_DIM),
+                        .color(th().text_dim),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -6468,7 +6524,46 @@ impl SuosStorm {
                 }
             }
             Dialog::Settings => {
+                let mut pick_theme: Option<&'static str> = None;
                 win("Instellingen").show(ctx, |ui| {
+                    // ── thema's als kaarten met een kleine voorvertoning
+                    ui.label(RichText::new("Thema").strong().color(th().heading));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        for t in theme::THEMES {
+                            let (rect, resp) = ui.allocate_exact_size(vec2(150.0, 96.0), Sense::click());
+                            let p = ui.painter();
+                            let sel = th().id == t.id;
+                            p.rect_filled(rect, 10.0, t.editor_bg);
+                            // voorvertoning: gekleurde "coderegels"
+                            let lines: [(f32, Color32, f32); 4] = [
+                                (0.0, t.keyword, 0.30),
+                                (0.38, t.function, 0.35),
+                                (0.0, t.string, 0.55),
+                                (0.15, t.variable, 0.40),
+                            ];
+                            for (i, (x, col, w)) in lines.iter().enumerate() {
+                                let y = rect.top() + 14.0 + i as f32 * 11.0;
+                                let x0 = rect.left() + 12.0 + x * 100.0;
+                                p.rect_filled(Rect::from_min_size(pos2(x0, y), vec2(w * 110.0, 5.0)), 2.5, *col);
+                            }
+                            let bar = Rect::from_min_max(pos2(rect.left() + 10.0, rect.bottom() - 34.0), pos2(rect.right() - 10.0, rect.bottom() - 31.0));
+                            deco::hgradient(p, bar, &t.grad);
+                            p.text(pos2(rect.left() + 12.0, rect.bottom() - 16.0), Align2::LEFT_CENTER, t.name, FontId::proportional(13.5), t.heading);
+                            let stroke = if sel {
+                                Stroke::new(2.0_f32, t.accent)
+                            } else if resp.hovered() {
+                                Stroke::new(1.0_f32, alpha(t.accent, 160))
+                            } else {
+                                Stroke::new(1.0_f32, th().border)
+                            };
+                            p.rect_stroke(rect, 10.0, stroke);
+                            if resp.on_hover_text(t.desc).clicked() {
+                                pick_theme = Some(t.id);
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
                     egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
                         ui.label("Lettergrootte editor");
                         ui.add(egui::Slider::new(&mut self.persist.font_size, 8.0..=32.0).step_by(1.0));
@@ -6505,7 +6600,7 @@ impl SuosStorm {
                     ui.add_space(10.0);
                     ui.separator();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Taalservers (LSP)").strong().color(Color32::WHITE));
+                        ui.label(RichText::new("Taalservers (LSP)").strong().color(th().heading));
                         ui.checkbox(&mut self.persist.lsp_enabled, "Gebruiken");
                         if ui.button("Herstarten").on_hover_text("Na installeren of een gewijzigde opdracht").clicked() {
                             self.pending.push(Action::RestartLsp);
@@ -6514,7 +6609,7 @@ impl SuosStorm {
                     ui.label(
                         RichText::new("Slimme aanvulling, foutcontrole, documentatie (hover / Ctrl+Q) en ga-naar-definitie (Ctrl+B). De meeste servers installeer je met npm (Node.js).")
                             .small()
-                            .color(TEXT_DIM),
+                            .color(th().text_dim),
                     );
                     ui.add_space(4.0);
                     let mut install: Option<String> = None;
@@ -6526,11 +6621,11 @@ impl SuosStorm {
                                 .and_then(|p| lsp::find_program(p))
                                 .is_some();
                             let (dot, col, tip) = match &st {
-                                lsp::State::Running => ("●", OK, "Actief".to_string()),
-                                lsp::State::Starting => ("◌", WARN, "Wordt gestart…".to_string()),
-                                lsp::State::Failed(e) => ("✖", ERR, e.clone()),
-                                lsp::State::Off if found => ("○", TEXT, "Geïnstalleerd; start zodra je een bestand opent".to_string()),
-                                lsp::State::Off => ("○", TEXT_DIM, "Niet gevonden in PATH".to_string()),
+                                lsp::State::Running => ("●", th().ok, "Actief".to_string()),
+                                lsp::State::Starting => ("◌", th().warn, "Wordt gestart…".to_string()),
+                                lsp::State::Failed(e) => ("✖", th().err, e.clone()),
+                                lsp::State::Off if found => ("○", th().text, "Geïnstalleerd; start zodra je een bestand opent".to_string()),
+                                lsp::State::Off => ("○", th().text_dim, "Niet gevonden in PATH".to_string()),
                             };
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(dot).color(col)).on_hover_text(&tip);
@@ -6546,7 +6641,7 @@ impl SuosStorm {
                                     install = Some(s.install.to_string());
                                 }
                             } else if s.key == "xml" && !found {
-                                ui.label(RichText::new("lemminx.exe in PATH zetten").small().color(TEXT_DIM))
+                                ui.label(RichText::new("lemminx.exe in PATH zetten").small().color(th().text_dim))
                                     .on_hover_text("Download de binaire LemMinX uit de releases van redhat-developer/vscode-xml op GitHub. Zonder LemMinX werkt de ingebouwde XML-controle.");
                             } else {
                                 ui.label("");
@@ -6556,12 +6651,12 @@ impl SuosStorm {
                     });
                     ui.add_space(10.0);
                     ui.separator();
-                    ui.label(RichText::new("Debugger (PHP / Xdebug en Node.js)").strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Debugger (PHP / Xdebug en Node.js)").strong().color(th().heading));
                     egui::Grid::new("dbg_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                         ui.label("Poort");
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut self.persist.debug_port).clamp_range(1024..=65535));
-                            ui.label(RichText::new("Xdebug 3: 9003").small().color(TEXT_DIM));
+                            ui.label(RichText::new("Xdebug 3: 9003").small().color(th().text_dim));
                         });
                         ui.end_row();
                         ui.label("Verbindingen");
@@ -6570,7 +6665,7 @@ impl SuosStorm {
                         ui.label("Node.js-poort");
                         ui.horizontal(|ui| {
                             ui.add(egui::DragValue::new(&mut self.persist.debug_node_port).clamp_range(1024..=65535));
-                            ui.label(RichText::new("voor 'Koppelen aan Node.js' (node --inspect: 9229)").small().color(TEXT_DIM));
+                            ui.label(RichText::new("voor 'Koppelen aan Node.js' (node --inspect: 9229)").small().color(th().text_dim));
                         });
                         ui.end_row();
                         ui.label("Starten");
@@ -6578,7 +6673,7 @@ impl SuosStorm {
                         ui.end_row();
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Padkoppelingen (pad op de server → lokale map)").small().color(TEXT_DIM));
+                    ui.label(RichText::new("Padkoppelingen (pad op de server → lokale map)").small().color(th().text_dim));
                     let mut remove: Option<usize> = None;
                     for (i, m) in self.persist.debug_maps.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
@@ -6598,10 +6693,10 @@ impl SuosStorm {
                         self.persist.debug_maps.push(debug::PathMap { remote: "/var/www/html".into(), local });
                     }
                     if self.dbg.listening() && (self.dbg.port != self.persist.debug_port || self.dbg.allow_remote != self.persist.debug_remote) {
-                        ui.label(RichText::new("Zet 'Luisteren' uit en weer aan om de nieuwe poort te gebruiken.").small().color(WARN));
+                        ui.label(RichText::new("Zet 'Luisteren' uit en weer aan om de nieuwe poort te gebruiken.").small().color(th().warn));
                     }
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Intelephense-licentie").small().color(TEXT));
+                        ui.label(RichText::new("Intelephense-licentie").small().color(th().text));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.persist.intelephense_key)
                                 .password(true)
@@ -6621,6 +6716,9 @@ impl SuosStorm {
                         keep = false;
                     }
                 });
+                if let Some(id) = pick_theme {
+                    self.apply_theme(ctx, id);
+                }
             }
             Dialog::Shortcuts => {
                 win("Sneltoetsen").show(ctx, |ui| {
@@ -6631,7 +6729,7 @@ impl SuosStorm {
                                     continue;
                                 }
                                 ui.label(a.label().trim_end_matches('…'));
-                                ui.label(RichText::new(a.shortcut()).monospace().color(ACCENT));
+                                ui.label(RichText::new(a.shortcut()).monospace().color(th().accent));
                                 ui.end_row();
                             }
                             for (l, s) in [
@@ -6640,7 +6738,7 @@ impl SuosStorm {
                                 ("Lettergrootte", "Ctrl+scrollwiel"),
                             ] {
                                 ui.label(l);
-                                ui.label(RichText::new(s).monospace().color(ACCENT));
+                                ui.label(RichText::new(s).monospace().color(th().accent));
                                 ui.end_row();
                             }
                         });
@@ -6660,13 +6758,13 @@ impl SuosStorm {
                             ui.add(egui::Image::new(t).fit_to_exact_size(vec2(320.0, 320.0 * ts.y / ts.x)));
                         }
                         None => {
-                            ui.label(RichText::new("SuosStorm").size(22.0).strong().color(Color32::WHITE));
+                            ui.label(RichText::new("SuosStorm").size(22.0).strong().color(th().heading));
                         }
                     }
                     ui.label(format!("Versie {}", env!("CARGO_PKG_VERSION")));
                     ui.add_space(4.0);
                     ui.label("Een lichtgewicht, native code-IDE geschreven in Rust (egui).");
-                    ui.label(RichText::new("Geïnspireerd op PhpStorm.").color(TEXT_DIM));
+                    ui.label(RichText::new("Geïnspireerd op PhpStorm.").color(th().text_dim));
                     ui.add_space(8.0);
                     if ui.button("Sluiten").clicked() {
                         keep = false;
