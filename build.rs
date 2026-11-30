@@ -1,6 +1,7 @@
 //! Huisstijl: maakt bij het bouwen uit de bronafbeeldingen in `assets/`
-//! - `suosstorm.ico` (16–256 px) voor de .exe en de taakbalk,
-//! - `icon256.png` / `icon64.png` voor het venstericoon en de menubalk,
+//! - `suosstorm.ico` voor de .exe: kleine formaten (≤ 40 px) tonen een uitsnede van
+//!   het gezicht (het volledige logo is daar onleesbaar), grotere het hele icoon,
+//! - `icon_small.png` (gezicht, 64 px) voor het venster-/taakbalkicoon en de menubalk,
 //! - `logo.png` voor het welkomstscherm en "Over SuosStorm".
 //! De uitvoer staat in OUT_DIR en wordt met `include_bytes!` in de .exe opgenomen.
 
@@ -11,6 +12,9 @@ use image::{ExtendedColorType, ImageEncoder, RgbaImage};
 
 const ICON_SRC: &str = "assets/SuosStorm_icon.png";
 const LOGO_SRC: &str = "assets/SuosStorm_full.png";
+
+/// Uitsnede (x, y, zijde) van het gezicht in SuosStorm_icon.png, als fractie van de breedte.
+const FACE: (f32, f32, f32) = (260.0 / 1254.0, 10.0 / 1254.0, 620.0 / 1254.0);
 
 fn png_bytes(img: &RgbaImage) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -24,6 +28,30 @@ fn square(img: &RgbaImage, size: u32) -> RgbaImage {
     image::imageops::resize(img, size, size, FilterType::Lanczos3)
 }
 
+/// Gezicht uitsnijden, schalen en afronden (zelfde stijl als het grote icoon).
+fn face(icon: &RgbaImage, size: u32) -> RgbaImage {
+    let w = icon.width() as f32;
+    let (x, y, s) = ((FACE.0 * w) as u32, (FACE.1 * w) as u32, (FACE.2 * w) as u32);
+    let s = s.min(icon.width() - x).min(icon.height() - y);
+    let crop = image::imageops::crop_imm(icon, x, y, s, s).to_image();
+    let mut img = square(&crop, size);
+    round_corners(&mut img, size as f32 * 0.22);
+    img
+}
+
+/// Afgeronde hoeken met zachte (anti-aliased) rand.
+fn round_corners(img: &mut RgbaImage, r: f32) {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    for (px, py, p) in img.enumerate_pixels_mut() {
+        let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+        let cx = fx.clamp(r, w - r);
+        let cy = fy.clamp(r, h - r);
+        let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+        let cover = (r + 0.5 - d).clamp(0.0, 1.0);
+        p.0[3] = (p.0[3] as f32 * cover).round() as u8;
+    }
+}
+
 fn write(out: &Path, name: &str, data: &[u8]) {
     std::fs::write(out.join(name), data).unwrap_or_else(|e| panic!("{name} schrijven mislukt: {e}"));
 }
@@ -35,8 +63,7 @@ fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let icon = image::open(ICON_SRC).unwrap_or_else(|e| panic!("{ICON_SRC} openen mislukt: {e}")).to_rgba8();
-    write(&out, "icon256.png", &png_bytes(&square(&icon, 256)));
-    write(&out, "icon64.png", &png_bytes(&square(&icon, 64)));
+    write(&out, "icon_small.png", &png_bytes(&face(&icon, 64)));
 
     // Logo: 768 px breed (scherp genoeg voor 150 % schaal op het welkomstscherm)
     let logo = image::open(LOGO_SRC).unwrap_or_else(|e| panic!("{LOGO_SRC} openen mislukt: {e}")).to_rgba8();
@@ -50,7 +77,7 @@ fn main() {
         let frames: Vec<image::codecs::ico::IcoFrame> = [16u32, 20, 24, 32, 40, 48, 64, 128, 256]
             .iter()
             .map(|&s| {
-                let img = square(&icon, s);
+                let img = if s <= 40 { face(&icon, s) } else { square(&icon, s) };
                 image::codecs::ico::IcoFrame::as_png(img.as_raw(), s, s, ExtendedColorType::Rgba8).expect("ICO-frame mislukt")
             })
             .collect();
