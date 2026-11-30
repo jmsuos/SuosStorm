@@ -15,7 +15,10 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Structuur** | Klassen, interfaces, traits, enums, functies en methodes (PHP/JS/TS/Rust/Python/C), CSS-selectors en Markdown-koppen. Klik om te springen. |
 | **Overal zoeken** | `Shift Shift`: fuzzy bestanden, `>` acties, `@` symbolen, `:regel[:kolom]`. |
 | **Zoeken/vervangen** | In bestand (`Ctrl+F` / `Ctrl+R`) met live markering, en in het hele project (`Ctrl+Shift+F` / `Ctrl+Shift+R`). |
-| **Aanvullen** | Woorden uit het document plus taal-keywords, automatisch tijdens typen of met `Ctrl+Spatie`. |
+| **Aanvullen** | Via de taalserver (methodes, klassen, functies, auto-import) plus woorden uit het document en taal-keywords; automatisch tijdens typen (ook na `->`, `::`, `.`) of met `Ctrl+Spatie`. |
+| **Taalservers (LSP)** | Slimme aanvulling, foutcontrole (golflijnen, kantlijn, paneel *Problemen*), documentatie bij hover of `Ctrl+Q` en ga-naar-definitie (`Ctrl+B` / `Ctrl+klik`). PHP (Intelephense), JavaScript/TypeScript, HTML/XHTML, CSS/SCSS/Less, JSON, Python (Pyright), XML (LemMinX) en Rust (rust-analyzer). Installeren en instellen via *Instellingen → Taalservers*. |
+| **Foutcontrole zonder server** | Ingebouwde controle voor XML/XHTML/SVG (well-formedness, entiteiten, attributen) en HTML (niet-gesloten of verkeerd geneste tags, dubbele attributen). |
+| **Git** | Gewijzigde bestanden gekleurd in de projectboom, wijzigingsmarkeringen in de kantlijn, paneel *Git* met verschillen, commit (en push), pull, push, terugdraaien, branches wisselen en aanmaken (statusbalk). |
 | **Terminal** | Ingebouwd (cmd.exe), met geschiedenis (↑/↓), `cd` en stoppen. |
 | **Uitvoeren** | `Shift+F10` draait het huidige bestand (php, node, python, cargo, go, bat, ps1, html). Er is ook een *PHP-ontwikkelserver* (`php -S localhost:8000`). |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
@@ -34,7 +37,17 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 3. Het programma staat in `target\release\suosstorm.exe` (ongeveer 6 tot 10 MB, zonder verdere afhankelijkheden). Kopieer het waar je wilt.
 
 De eerste build downloadt de dependencies en duurt een paar minuten. Daarna gaat het snel.
-Tests draaien met `cargo test`.
+Tests draaien met `cargo test`. Integratietests met echte programma's staan op `#[ignore]`: `cargo test -- --ignored` (vereist git; voor de taalservertest ook `SUOS_LSP_CSS` en/of `SUOS_LSP_PHP`, zie `src/lsp.rs`).
+
+### Taalservers installeren
+
+De meeste taalservers draaien op Node.js. Installeer ze in één keer met:
+
+```bat
+npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright
+```
+
+of per server met de knop *Installeren* in *Instellingen → Taalservers*. Klik daarna op *Herstarten*. Een server die niet geïnstalleerd is, wordt gewoon overgeslagen. Per server kun je ook een eigen opdracht instellen.
 
 ### Automatisch bouwen via GitHub
 
@@ -55,6 +68,11 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Regel dupliceren / verwijderen | `Ctrl+D` / `Ctrl+Y` |
 | Commentaar | `Ctrl+/` |
 | Aanvullen | `Ctrl+Spatie` |
+| Ga naar definitie | `Ctrl+B`, `Ctrl+klik` |
+| Snelle documentatie | `Ctrl+Q` |
+| Volgend / vorig probleem | `F2` / `Shift+F2` |
+| Problemen / Git | `Alt+6` / `Alt+0` |
+| Commit / push / pull | `Ctrl+K` / `Ctrl+Shift+K` / `Ctrl+T` |
 | Tab sluiten | `Ctrl+F4`, `Ctrl+W` |
 | Volgende / vorige tab | `Alt+→` / `Alt+←`, `Ctrl+Tab` |
 | Project / structuur / terminal | `Alt+1` / `Alt+7` / `Alt+F12` |
@@ -72,8 +90,11 @@ src/
   edit.rs       editorbewerkingen (dupliceren, commentaar, inspringen, aanvullen, zoeken)
   project.rs    mappen lezen, indexeren, fuzzy zoeken, zoeken/vervangen in bestanden
   terminal.rs   processen starten en uitvoer streamen
+  lsp.rs        LSP-client: taalservers starten, documenten synchroniseren, antwoorden ontleden
+  markup.rs     ingebouwde XML/HTML-foutcontrole
+  git.rs        git-opdrachten, status ontleden, regel-diff voor de kantlijn
 ```
 
 ## Wat (nog) niet
 
-SuosStorm is een lichte editor en geen volledige PhpStorm. Er is geen taalserver (LSP), dus geen semantische aanvulling, refactoring of foutcontrole. Er is ook geen debugger, git-integratie, code folding of automatische opmaak. LSP-ondersteuning (bijv. Intelephense voor PHP) is de logische volgende stap.
+SuosStorm is een lichte editor en geen volledige PhpStorm. Er is nog geen debugger, refactoring (hernoemen), code folding of automatische opmaak. Een PHP-debugger via Xdebug is de logische volgende stap.
