@@ -29,6 +29,8 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Lokale geschiedenis** | Bij elk opslaan wordt een versie bewaard (maximaal 50 per bestand, tot 2 MB). *Bestand → Lokale geschiedenis…* toont per versie het verschil met de huidige tekst en kan een versie terugzetten. |
 | **HTTP-client** | In een `.http`-bestand voert `Ctrl+Enter` (of *▶ Uitvoeren* boven de editor) het verzoek onder de cursor uit via `curl`: verzoeken gescheiden door `###`, headers, body, variabelen (`@basis = https://…`, `{{basis}}`). Het paneel *HTTP* toont status, tijd, headers en de body (JSON netjes ingesprongen). |
 | **Tests** | *Uitvoeren → Tests uitvoeren* (`Ctrl+Shift+F10`) herkent PHPUnit, pytest, Vitest, `cargo test` en `npm test`, draait ze in de terminal en toont de resultaten in het paneel *Tests* (mislukte eerst, melding, dubbelklik opent de test, één test opnieuw draaien). |
+| **Naast elkaar** | *Beeld → Editor naast elkaar* of *Naast elkaar openen* in het tabmenu toont twee bestanden naast elkaar; klik in het andere vak om daar verder te werken. |
+| **Refactoren** | *Bewerken → Refactoren*: hernoemen (`Shift+F6`), *Variabele extraheren* (`Ctrl+Alt+V`: de selectie wordt een variabele op de regel erboven en je kiest meteen de naam; PHP, JavaScript, TypeScript, Python en Rust) en de refactorings van de taalserver voor de selectie (`Ctrl+Alt+Shift+T`, bijv. functie extraheren bij TypeScript). |
 | **Vergelijken** | Twee teksten naast elkaar met de wijzigingen gemarkeerd: *Naast elkaar vergelijken* in het git-paneel (HEAD ↔ huidige versie), *Naast elkaar* in de lokale geschiedenis en *Bestand → Vergelijken met bestand…*. |
 | **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
@@ -119,6 +121,7 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Hervatten / stoppen | `F9` / `Ctrl+F2` |
 | Debugpaneel | `Alt+5` |
 | Hernoemen / code opmaken | `Shift+F6` / `Ctrl+Alt+L` |
+| Variabele extraheren / refactorings | `Ctrl+Alt+V` / `Ctrl+Alt+Shift+T` |
 | Blok in- / uitklappen | `Ctrl+Shift+-` / `Ctrl+Shift+=` |
 | Alles in- / uitklappen | `Ctrl+Alt+-` / `Ctrl+Alt+=` |
 | Tab sluiten | `Ctrl+F4` |
@@ -157,4 +160,4 @@ build.rs        huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maa
 
 ## Wat (nog) niet
 
-SuosStorm is een lichte editor en geen volledige PhpStorm. Er zijn nog geen uitgebreide refactorings (zoals verplaatsen of methode extraheren); hernoemen en opmaken hangen af van de taalserver. De debugger ondersteunt PHP (Xdebug) en JavaScript/TypeScript (Node.js); bronkaarten (bijv. gebundelde code of TypeScript met `enum`), browser-JavaScript en Python zitten er nog niet in.
+SuosStorm is een lichte editor en geen volledige PhpStorm. Refactorings zoals verplaatsen of methode extraheren komen alleen van de taalserver (*Refactorings van de taalserver…*); zelf kent SuosStorm alleen hernoemen en variabele extraheren. Er is geen databasevenster. De debugger ondersteunt PHP (Xdebug) en JavaScript/TypeScript (Node.js); bronkaarten (bijv. gebundelde code of TypeScript met `enum`), browser-JavaScript en Python zitten er nog niet in.

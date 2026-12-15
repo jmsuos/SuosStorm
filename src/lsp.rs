@@ -947,17 +947,21 @@ impl Lsp {
     }
 
     /// Quick fixes en refactorings voor een bereik, met de diagnostiek die daar ligt.
-    pub fn code_actions(&mut self, path: &Path, range: ((usize, usize), (usize, usize)), diags: &[Diag], uid: u64, seq: u64) -> bool {
+    /// Code actions voor een bereik. `only` = alleen deze soort (bijv. `"refactor"`).
+    pub fn code_actions(&mut self, path: &Path, range: ((usize, usize), (usize, usize)), diags: &[Diag], only: Option<&str>, uid: u64, seq: u64) -> bool {
         if !self.caps_for(path).code_action {
             return false;
         }
         let Some((key, _)) = server_for(path) else { return false };
         let raw: Vec<Value> = diags.iter().filter_map(|d| d.raw.clone()).collect();
-        let params = json!({
+        let mut params = json!({
             "textDocument": {"uri": path_to_uri(path)},
             "range": {"start": {"line": range.0 .0, "character": range.0 .1}, "end": {"line": range.1 .0, "character": range.1 .1}},
             "context": {"diagnostics": raw, "triggerKind": 1}
         });
+        if let Some(k) = only {
+            params["context"]["only"] = json!([k]);
+        }
         self.request(key, "textDocument/codeAction", params, Pending::CodeActions { uid, seq });
         true
     }
@@ -1935,7 +1939,7 @@ mod tests {
                 l.references(&p, (1, 10), 1);
                 l.document_highlight(&p, (1, 10), 1, 7);
                 l.signature_help(&p, (4, 6), 1, 3, Some('('), false);
-                l.code_actions(&p, ((3, 0), (3, 5)), &l.diags_for(&p).to_vec(), 1, 4);
+                l.code_actions(&p, ((3, 0), (3, 5)), &l.diags_for(&p).to_vec(), None, 1, 4);
                 l.workspace_symbols("hallo", 5);
                 let t = std::time::Instant::now();
                 let (mut refs, mut hl, mut sig, mut acts, mut syms) = (None, None, None, None, None);
