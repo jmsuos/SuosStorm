@@ -29,7 +29,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use structure::Symbol;
 use theme::{alpha, th};
 
@@ -118,6 +118,8 @@ struct Persist {
     indent: usize,
     use_tabs: bool,
     auto_complete: bool,
+    /// haakjes en quotes automatisch sluiten
+    auto_close: bool,
     restore_session: bool,
     show_project: bool,
     show_structure: bool,
@@ -155,6 +157,7 @@ impl Default for Persist {
             indent: 4,
             use_tabs: false,
             auto_complete: true,
+            auto_close: true,
             restore_session: true,
             show_project: true,
             show_structure: true,
@@ -253,6 +256,10 @@ enum Action {
     FoldCollapseAll,
     FoldExpandAll,
     NextTheme,
+    MoveLineUp,
+    MoveLineDown,
+    ExpandSelection,
+    ShrinkSelection,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -271,7 +278,8 @@ const ALL_ACTIONS: &[Action] = &[
     Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
     Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug, Action::RenameSymbol,
     Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
-    Action::FoldExpandAll, Action::NextTheme,
+    Action::FoldExpandAll, Action::NextTheme, Action::MoveLineUp, Action::MoveLineDown,
+    Action::ExpandSelection, Action::ShrinkSelection,
 ];
 
 impl Action {
@@ -345,6 +353,10 @@ impl Action {
             Action::FoldCollapseAll => "Alles inklappen",
             Action::FoldExpandAll => "Alles uitklappen",
             Action::NextTheme => "Volgend thema",
+            Action::MoveLineUp => "Regel omhoog verplaatsen",
+            Action::MoveLineDown => "Regel omlaag verplaatsen",
+            Action::ExpandSelection => "Selectie uitbreiden",
+            Action::ShrinkSelection => "Selectie verkleinen",
         }
     }
 
@@ -406,6 +418,10 @@ impl Action {
             Action::FoldCollapseAll => "Ctrl+Alt+-",
             Action::FoldExpandAll => "Ctrl+Alt+=",
             Action::NextTheme => "Ctrl+Alt+T",
+            Action::MoveLineUp => "Alt+Shift+↑",
+            Action::MoveLineDown => "Alt+Shift+↓",
+            Action::ExpandSelection => "Ctrl+W",
+            Action::ShrinkSelection => "Ctrl+Shift+W",
             _ => "",
         }
     }
@@ -419,6 +435,8 @@ enum Op {
     Indent,
     Outdent,
     Newline,
+    MoveUp,
+    MoveDown,
 }
 
 // ───────────────────────────── Datastructuren ─────────────────────────────
@@ -451,6 +469,8 @@ struct Tab {
     folds: Option<(u64, Vec<(usize, usize)>)>,
     /// ingeklapte beginregels
     folded: Vec<usize>,
+    /// wijzigingstijd op schijf bij laatste laden/opslaan (voor wijzigingen van buitenaf)
+    disk: Option<SystemTime>,
 }
 
 impl Tab {
@@ -477,6 +497,7 @@ impl Tab {
             gitmarks: None,
             folds: None,
             folded: Vec::new(),
+            disk: None,
         }
     }
     fn title(&self) -> String {
@@ -498,7 +519,15 @@ struct FindBar {
     query: String,
     rep: String,
     case: bool,
+    word: bool,
+    regex: bool,
     focus: bool,
+}
+
+impl FindBar {
+    fn q(&self) -> edit::Query {
+        edit::Query { text: self.query.clone(), case: self.case, word: self.word, regex: self.regex }
+    }
 }
 
 #[derive(Clone)]
@@ -533,6 +562,8 @@ struct FindInFiles {
     query: String,
     rep: String,
     case: bool,
+    word: bool,
+    regex: bool,
     show_replace: bool,
     results: Vec<project::Hit>,
     rx: Option<Receiver<Vec<project::Hit>>>,
@@ -657,6 +688,8 @@ enum Dialog {
     Rename { path: PathBuf, name: String, focus: bool },
     Delete { path: PathBuf },
     CloseTab { idx: usize },
+    /// Bestand met niet-opgeslagen wijzigingen is buiten SuosStorm gewijzigd
+    ExternalChange { uid: u64 },
     Quit,
     GotoLine { input: String, focus: bool },
     Settings,
@@ -698,12 +731,17 @@ struct SuosStorm {
     term: Term,
     bottom: Bottom,
     completion: Option<Completion>,
+    /// Selectie uitbreiden: (tab-uid, eerdere selecties, laatst gezette selectie)
+    sel_hist: (u64, Vec<(usize, usize)>, (usize, usize)),
     dialog: Option<Dialog>,
     pending: Vec<Action>,
     pending_project: Option<PathBuf>,
     status: Option<(String, Instant, bool)>,
     focus_editor: bool,
     allow_close: bool,
+    /// laatste controle op wijzigingen van buitenaf
+    disk_checked: Instant,
+    window_focused: bool,
     shift_down: bool,
     shift_dirty: bool,
     last_shift_tap: f64,
@@ -743,9 +781,9 @@ fn set_sel(ctx: &egui::Context, id: Id, anchor: usize, cursor: usize) {
 }
 
 /// `hidden`: bytebereiken van ingeklapte regels; die krijgen regelhoogte 0 en zijn onzichtbaar.
-fn build_job(text: &str, lang: Lang, q: Option<&(String, bool)>, font: &FontId, hidden: &[(usize, usize)]) -> LayoutJob {
+fn build_job(text: &str, lang: Lang, q: Option<&edit::Query>, font: &FontId, hidden: &[(usize, usize)]) -> LayoutJob {
     let spans = highlight::highlight(text, lang);
-    let marks = q.map(|(s, c)| edit::find_all(text, s, *c)).unwrap_or_default();
+    let marks = q.and_then(|q| q.matcher().ok()).map(|m| m.find_all(text)).unwrap_or_default();
     let segs = highlight::segments(&spans, &marks);
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -789,6 +827,10 @@ struct Loaded {
     crlf: bool,
     bom: bool,
     read_only: bool,
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 fn load_file(path: &Path) -> Result<Loaded, String> {
@@ -1203,12 +1245,15 @@ impl SuosStorm {
             },
             bottom: Bottom::Terminal,
             completion: None,
+            sel_hist: (0, Vec::new(), (0, 0)),
             dialog: None,
             pending: Vec::new(),
             pending_project: None,
             status: None,
             focus_editor: false,
             allow_close: false,
+            disk_checked: Instant::now(),
+            window_focused: true,
             shift_down: false,
             shift_dirty: false,
             last_shift_tap: -10.0,
@@ -1340,6 +1385,7 @@ impl SuosStorm {
                     t.crlf = l.crlf;
                     t.bom = l.bom;
                     t.read_only = l.read_only;
+                    t.disk = mtime(path);
                     self.tabs.push(t);
                     self.active = self.tabs.len() - 1;
                 }
@@ -1419,6 +1465,7 @@ impl SuosStorm {
         match std::fs::write(&path, out) {
             Ok(_) => {
                 t.dirty = false;
+                t.disk = mtime(&path);
                 if let Some(parent) = path.parent() {
                     self.tree_cache.remove(parent);
                 }
@@ -1473,18 +1520,54 @@ impl SuosStorm {
     }
 
     fn reload_clean_tabs(&mut self) {
-        for t in &mut self.tabs {
-            if t.dirty {
+        for i in 0..self.tabs.len() {
+            if !self.tabs[i].dirty {
+                self.reload_tab(i);
+            }
+        }
+    }
+
+    /// Laadt een tab opnieuw van schijf (niet-opgeslagen wijzigingen gaan verloren). `true` als de tekst veranderde.
+    fn reload_tab(&mut self, idx: usize) -> bool {
+        let Some(t) = self.tabs.get_mut(idx) else { return false };
+        let Some(p) = t.path.clone() else { return false };
+        let Ok(l) = load_file(&p) else { return false };
+        t.disk = mtime(&p);
+        t.dirty = false;
+        if l.text == t.text {
+            return false;
+        }
+        t.text = l.text;
+        t.crlf = l.crlf;
+        t.bom = l.bom;
+        t.read_only = l.read_only;
+        t.rev += 1;
+        let n = t.text.chars().count();
+        let sel = (t.sel.0.min(n), t.sel.1.min(n));
+        t.sel = sel;
+        t.pending_sel = Some(sel);
+        true
+    }
+
+    /// Controleert open bestanden op wijzigingen van buitenaf. Ongewijzigde tabs worden
+    /// stil herladen; bij niet-opgeslagen wijzigingen volgt een vraag.
+    fn check_disk_changes(&mut self) {
+        for i in 0..self.tabs.len() {
+            let t = &self.tabs[i];
+            let Some(p) = &t.path else { continue };
+            let Some(m) = mtime(p) else { continue }; // verwijderd of onleesbaar: laten staan
+            if t.disk == Some(m) {
                 continue;
             }
-            if let Some(p) = &t.path {
-                if let Ok(l) = load_file(p) {
-                    if l.text != t.text {
-                        t.text = l.text;
-                        t.crlf = l.crlf;
-                        t.rev += 1;
-                    }
+            if !t.dirty {
+                let name = t.title();
+                if self.reload_tab(i) {
+                    self.set_status(format!("‘{name}’ is buiten SuosStorm gewijzigd en opnieuw geladen"), false);
                 }
+            } else if self.dialog.is_none() {
+                let uid = t.uid;
+                self.tabs[i].disk = Some(m); // maar één keer vragen
+                self.dialog = Some(Dialog::ExternalChange { uid });
             }
         }
     }
@@ -1600,6 +1683,10 @@ impl SuosStorm {
             Action::FileStructure => self.open_palette("@"),
             Action::RecentFiles => self.open_palette(""),
             Action::DuplicateLine => self.editor_op(ctx, Op::Duplicate),
+            Action::MoveLineUp => self.editor_op(ctx, Op::MoveUp),
+            Action::MoveLineDown => self.editor_op(ctx, Op::MoveDown),
+            Action::ExpandSelection => self.expand_selection(ctx, true),
+            Action::ShrinkSelection => self.expand_selection(ctx, false),
             Action::DeleteLine => self.editor_op(ctx, Op::DeleteLine),
             Action::ToggleComment => self.editor_op(ctx, Op::Comment),
             Action::Complete => self.open_completion(ctx),
@@ -3071,15 +3158,87 @@ impl SuosStorm {
                 let c = edit::smart_newline(t, lo, hi, &unit, matches!(lang, Lang::Python | Lang::Yaml));
                 (c, c)
             }
+            Op::MoveUp | Op::MoveDown => match edit::move_lines(t, a, b, op == Op::MoveUp) {
+                Some(s) => s,
+                None => return,
+            },
         };
         tab.dirty = true;
         tab.rev += 1;
         tab.sel = new_sel;
         set_sel(ctx, id, new_sel.0, new_sel.1);
-        if matches!(op, Op::Duplicate | Op::Newline) {
+        if matches!(op, Op::Duplicate | Op::Newline | Op::MoveUp | Op::MoveDown) {
             tab.scroll_line = Some(edit::line_col(&tab.text, new_sel.1).0);
         }
         if op != Op::Newline {
+            self.completion = None;
+        }
+    }
+
+    /// Ctrl+W / Ctrl+Shift+W: selectie stapsgewijs uitbreiden of terug verkleinen.
+    fn expand_selection(&mut self, ctx: &egui::Context, grow: bool) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let id = tab.editor_id();
+        let cur = get_sel(ctx, id).unwrap_or(tab.sel);
+        let norm = (cur.0.min(cur.1), cur.0.max(cur.1));
+        // geschiedenis geldt alleen zolang de selectie niet tussendoor veranderd is
+        if self.sel_hist.0 != tab.uid || self.sel_hist.2 != norm {
+            self.sel_hist = (tab.uid, Vec::new(), norm);
+        }
+        let next = if grow {
+            let n = edit::expand_selection(&tab.text, norm.0, norm.1);
+            if n.is_some() {
+                self.sel_hist.1.push(norm);
+            }
+            n
+        } else {
+            self.sel_hist.1.pop()
+        };
+        if let Some((a, b)) = next {
+            self.sel_hist.2 = (a, b);
+            tab.sel = (a, b);
+            set_sel(ctx, id, a, b);
+        }
+    }
+
+    /// Haakjes en quotes automatisch sluiten: onderschept het getypte teken vóór de editor het ziet.
+    fn auto_close_keys(&mut self, ctx: &egui::Context) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if tab.read_only {
+            return;
+        }
+        let id = tab.editor_id();
+        let (a, b) = get_sel(ctx, id).unwrap_or(tab.sel);
+        let quotes = !matches!(tab.lang, Lang::Markdown | Lang::Plain);
+        // precies één getypt teken in dit frame (geen plakactie of IME-invoer)
+        let typed: Option<char> = ctx.input(|i| {
+            let texts: Vec<&String> = i.events.iter().filter_map(|e| match e { egui::Event::Text(t) => Some(t), _ => None }).collect();
+            let mut cs = match texts.as_slice() {
+                [t] => t.chars(),
+                _ => return None,
+            };
+            match (cs.next(), cs.next()) {
+                (Some(c), None) if "([{)]}\"'`".contains(c) => Some(c),
+                _ => None,
+            }
+        });
+        let mut done: Option<(usize, usize)> = None;
+        if let Some(ch) = typed {
+            if let Some(sel) = edit::type_char(&mut tab.text, a, b, ch, quotes) {
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+                done = Some(sel);
+            }
+        } else if ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::Backspace)) {
+            if let Some(c) = edit::backspace_pair(&mut tab.text, a, b) {
+                ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace));
+                done = Some((c, c));
+            }
+        }
+        if let Some((x, y)) = done {
+            tab.dirty = true;
+            tab.rev += 1;
+            tab.sel = (x, y);
+            set_sel(ctx, id, x, y);
             self.completion = None;
         }
     }
@@ -3256,7 +3415,13 @@ impl SuosStorm {
         let tab = &mut self.tabs[self.active];
         let (a, b) = get_sel(ctx, tab.editor_id()).unwrap_or(tab.sel);
         let (lo, hi) = (a.min(b), a.max(b));
-        let m = edit::find_all(&tab.text, &self.find.query, self.find.case);
+        let m = match self.find.q().matcher() {
+            Ok(m) => m.find_all(&tab.text),
+            Err(e) => {
+                self.set_status(format!("Ongeldige reguliere expressie: {e}"), true);
+                return;
+            }
+        };
         if m.is_empty() {
             self.set_status(format!("‘{}’ niet gevonden", self.find.query), true);
             return;
@@ -3280,6 +3445,10 @@ impl SuosStorm {
         if self.tabs.is_empty() || self.find.query.is_empty() {
             return;
         }
+        let Ok(m) = self.find.q().matcher() else {
+            self.set_status("Ongeldige reguliere expressie", true);
+            return;
+        };
         {
             let tab = &mut self.tabs[self.active];
             if tab.read_only {
@@ -3288,15 +3457,10 @@ impl SuosStorm {
             let (a, b) = get_sel(ctx, tab.editor_id()).unwrap_or(tab.sel);
             let (lo, hi) = (a.min(b), a.max(b));
             let (b0, b1) = (edit::byte_at(&tab.text, lo), edit::byte_at(&tab.text, hi));
-            let selected = &tab.text[b0..b1];
-            let is_match = if self.find.case {
-                selected == self.find.query
-            } else {
-                selected.eq_ignore_ascii_case(&self.find.query)
-            };
-            if is_match {
-                tab.text.replace_range(b0..b1, &self.find.rep);
-                let c = lo + self.find.rep.chars().count();
+            if m.is_match_at(&tab.text, b0, b1) {
+                let rep = m.replacement(&tab.text, b0, b1, &self.find.rep);
+                tab.text.replace_range(b0..b1, &rep);
+                let c = lo + rep.chars().count();
                 tab.sel = (c, c);
                 set_sel(ctx, tab.editor_id(), c, c);
                 tab.dirty = true;
@@ -3314,22 +3478,17 @@ impl SuosStorm {
         if tab.read_only {
             return;
         }
-        let m = edit::find_all(&tab.text, &self.find.query, self.find.case);
-        if m.is_empty() {
+        let Ok(m) = self.find.q().matcher() else {
+            self.set_status("Ongeldige reguliere expressie", true);
+            return;
+        };
+        let (out, n) = m.replace_all(&tab.text, &self.find.rep);
+        if n == 0 {
             return;
         }
-        let mut out = String::with_capacity(tab.text.len());
-        let mut last = 0;
-        for (a, b) in &m {
-            out.push_str(&tab.text[last..*a]);
-            out.push_str(&self.find.rep);
-            last = *b;
-        }
-        out.push_str(&tab.text[last..]);
         tab.text = out;
         tab.dirty = true;
         tab.rev += 1;
-        let n = m.len();
         self.set_status(format!("{n} vervanging(en)"), false);
     }
 
@@ -3691,6 +3850,18 @@ impl SuosStorm {
             } else if k(ctrl, Key::Q) {
                 self.run_action(ctx, Action::QuickDoc);
             }
+            if k(Modifiers::ALT | Modifiers::SHIFT, Key::ArrowUp) {
+                self.editor_op(ctx, Op::MoveUp);
+            } else if k(Modifiers::ALT | Modifiers::SHIFT, Key::ArrowDown) {
+                self.editor_op(ctx, Op::MoveDown);
+            } else if k(cs, Key::W) {
+                self.expand_selection(ctx, false);
+            } else if k(ctrl, Key::W) {
+                self.expand_selection(ctx, true);
+            }
+            if self.persist.auto_close {
+                self.auto_close_keys(ctx);
+            }
             if k(ctrl, Key::D) {
                 self.editor_op(ctx, Op::Duplicate);
             } else if k(ctrl, Key::Y) {
@@ -3775,7 +3946,7 @@ impl SuosStorm {
             Some(Action::GotoLine)
         } else if k(ctrl, Key::E) || k(ctrl, Key::P) {
             Some(Action::RecentFiles)
-        } else if k(ctrl, Key::W) || k(ctrl, Key::F4) {
+        } else if k(ctrl, Key::F4) {
             Some(Action::CloseTab)
         } else if k(ctrl, Key::Tab) {
             Some(Action::NextTab)
@@ -3945,6 +4116,10 @@ impl SuosStorm {
                                 None,
                                 Some(Action::DuplicateLine),
                                 Some(Action::DeleteLine),
+                                Some(Action::MoveLineUp),
+                                Some(Action::MoveLineDown),
+                                Some(Action::ExpandSelection),
+                                Some(Action::ShrinkSelection),
                                 Some(Action::ToggleComment),
                                 Some(Action::Complete),
                                 None,
@@ -5027,6 +5202,8 @@ impl SuosStorm {
                     run = true;
                 }
                 ui.toggle_value(&mut self.fif.case, "Aa").on_hover_text("Hoofdlettergevoelig");
+                ui.toggle_value(&mut self.fif.word, "W").on_hover_text("Hele woorden");
+                ui.toggle_value(&mut self.fif.regex, ".*").on_hover_text("Reguliere expressie ($1 in de vervangtekst)");
                 if ui.button("Zoeken").clicked() {
                     run = true;
                 }
@@ -5060,24 +5237,37 @@ impl SuosStorm {
                             self.tabs.iter().filter(|t| t.dirty).filter_map(|t| t.path.clone()).collect();
                         let files: Vec<PathBuf> =
                             self.index.iter().filter(|p| !dirty.contains(*p)).cloned().collect();
-                        let (nf, nr) =
-                            project::replace_in_files(&files, &self.fif.query, &self.fif.rep, self.fif.case);
-                        self.reload_clean_tabs();
-                        self.set_status(format!("{nr} vervangingen in {nf} bestanden"), false);
-                        run = true;
+                        match self.fif_query().matcher() {
+                            Ok(m) => {
+                                let (nf, nr) = project::replace_in_files(&files, &m, &self.fif.rep);
+                                self.reload_clean_tabs();
+                                self.set_status(format!("{nr} vervangingen in {nf} bestanden"), false);
+                                run = true;
+                            }
+                            Err(e) => self.set_status(format!("Ongeldige reguliere expressie: {e}"), true),
+                        }
                     }
                 });
             }
-            if run && !self.fif.query.is_empty() {
+            let matcher = if run && !self.fif.query.is_empty() {
+                match self.fif_query().matcher() {
+                    Ok(m) => Some(m),
+                    Err(e) => {
+                        self.set_status(format!("Ongeldige reguliere expressie: {e}"), true);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(m) = matcher {
                 if let Some(root) = self.root.clone() {
                     let files = self.index.clone();
-                    let q = self.fif.query.clone();
-                    let case = self.fif.case;
                     let (tx, rx) = channel();
                     let rp = Self::repaint_fn(&ctx);
                     std::thread::spawn(move || {
                         let files = if files.is_empty() { project::index_files(&root, 300_000) } else { files };
-                        let hits = project::search_in_files(&files, &q, case, 5000);
+                        let hits = project::search_in_files(&files, &m, 5000);
                         let _ = tx.send(hits);
                         rp();
                     });
@@ -5125,7 +5315,13 @@ impl SuosStorm {
             // zoekterm meteen markeren
             self.find.query = self.fif.query.clone();
             self.find.case = self.fif.case;
+            self.find.word = self.fif.word;
+            self.find.regex = self.fif.regex;
         }
+    }
+
+    fn fif_query(&self) -> edit::Query {
+        edit::Query { text: self.fif.query.clone(), case: self.fif.case, word: self.fif.word, regex: self.fif.regex }
     }
 
     // ─────────── UI: centraal (tabs + editor) ───────────
@@ -5387,13 +5583,20 @@ impl SuosStorm {
 
     fn findbar_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let mut q_err: Option<String> = None;
         let (count, current) = match self.tabs.get(self.active) {
-            Some(t) if !self.find.query.is_empty() => {
-                let m = edit::find_all(&t.text, &self.find.query, self.find.case);
-                let lo = edit::byte_at(&t.text, t.sel.0.min(t.sel.1));
-                let cur = m.iter().position(|r| r.0 == lo).map(|p| p + 1);
-                (m.len(), cur)
-            }
+            Some(t) if !self.find.query.is_empty() => match self.find.q().matcher() {
+                Ok(m) => {
+                    let m = m.find_all(&t.text);
+                    let lo = edit::byte_at(&t.text, t.sel.0.min(t.sel.1));
+                    let cur = m.iter().position(|r| r.0 == lo).map(|p| p + 1);
+                    (m.len(), cur)
+                }
+                Err(e) => {
+                    q_err = Some(e);
+                    (0, None)
+                }
+            },
             _ => (0, None),
         };
         let mut next = false;
@@ -5439,6 +5642,8 @@ impl SuosStorm {
                     }
                     let info = if self.find.query.is_empty() {
                         String::new()
+                    } else if let Some(e) = &q_err {
+                        format!("Ongeldige regex: {e}")
                     } else if count == 0 {
                         "0 resultaten".into()
                     } else if let Some(c) = current {
@@ -5458,6 +5663,8 @@ impl SuosStorm {
                         next = true;
                     }
                     ui.toggle_value(&mut self.find.case, "Aa").on_hover_text("Hoofdlettergevoelig");
+                    ui.toggle_value(&mut self.find.word, "W").on_hover_text("Hele woorden");
+                    ui.toggle_value(&mut self.find.regex, ".*").on_hover_text("Reguliere expressie ($1 in de vervangtekst)");
                     ui.toggle_value(&mut self.find.replace, "Vervangen");
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button("×").on_hover_text("Sluiten (Esc)").clicked() {
@@ -5508,8 +5715,8 @@ impl SuosStorm {
         let font = FontId::monospace(self.persist.font_size);
         let row_h = ui.fonts(|f| f.row_height(&font));
         let cw = ui.fonts(|f| f.glyph_width(&font, '0'));
-        let find_q: Option<(String, bool)> = if self.find.open && !self.find.query.is_empty() {
-            Some((self.find.query.clone(), self.find.case))
+        let find_q: Option<edit::Query> = if self.find.open && !self.find.query.is_empty() {
+            Some(self.find.q())
         } else {
             None
         };
@@ -6333,6 +6540,30 @@ impl SuosStorm {
                     });
                 });
             }
+            Dialog::ExternalChange { uid } => {
+                let uid = *uid;
+                match self.tabs.iter().position(|t| t.uid == uid) {
+                    None => keep = false,
+                    Some(idx) => {
+                        let name = self.tabs[idx].title();
+                        win("Bestand gewijzigd op schijf").show(ctx, |ui| {
+                            ui.label(format!(
+                                "‘{name}’ is buiten SuosStorm gewijzigd, maar heeft hier ook niet-opgeslagen wijzigingen."
+                            ));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Herladen van schijf").on_hover_text("Je wijzigingen in SuosStorm gaan verloren").clicked() {
+                                    self.reload_tab(idx);
+                                    keep = false;
+                                }
+                                if ui.button("Mijn versie houden").on_hover_text("Opslaan overschrijft de versie op schijf").clicked() {
+                                    keep = false;
+                                }
+                            });
+                        });
+                    }
+                }
+            }
             Dialog::Quit => {
                 let n = self.tabs.iter().filter(|t| t.dirty).count();
                 win("SuosStorm afsluiten").show(ctx, |ui| {
@@ -6587,6 +6818,9 @@ impl SuosStorm {
                         ui.end_row();
                         ui.label("Automatisch aanvullen");
                         ui.checkbox(&mut self.persist.auto_complete, "Suggesties tonen tijdens typen");
+                        ui.end_row();
+                        ui.label("");
+                        ui.checkbox(&mut self.persist.auto_close, "Haakjes en quotes automatisch sluiten");
                         ui.end_row();
                         ui.label("Sessie");
                         ui.checkbox(&mut self.persist.restore_session, "Laatste project en tabs heropenen");
@@ -6923,6 +7157,16 @@ impl eframe::App for SuosStorm {
         }
         if self.lsp.intelephense_key != self.persist.intelephense_key {
             self.lsp.intelephense_key = self.persist.intelephense_key.clone();
+        }
+        // Wijzigingen van buitenaf: bij terugkeer naar het venster en elke 2 seconden
+        let focused = ctx.input(|i| i.focused);
+        if (focused && !self.window_focused) || self.disk_checked.elapsed() > Duration::from_secs(2) {
+            self.disk_checked = Instant::now();
+            self.check_disk_changes();
+        }
+        self.window_focused = focused;
+        if !self.tabs.is_empty() {
+            ctx.request_repaint_after(Duration::from_secs(2));
         }
         self.handle_lsp(ctx);
         self.poll_git(ctx);
