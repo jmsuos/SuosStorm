@@ -134,6 +134,10 @@ struct Persist {
     markup_check: bool,
     /// Breakpoints: (bestand, regel 1-gebaseerd)
     breakpoints: Vec<(PathBuf, usize)>,
+    /// Voorwaarde en aantal per breakpoint (bestand, regel 1-gebaseerd)
+    bp_opts: Vec<(PathBuf, usize, debug::BpOpts)>,
+    /// Watch-expressies van de debugger
+    watches: Vec<String>,
     debug_port: u16,
     debug_remote: bool,
     debug_first_line: bool,
@@ -172,6 +176,8 @@ impl Default for Persist {
             lsp_cmds: HashMap::new(),
             markup_check: true,
             breakpoints: Vec::new(),
+            bp_opts: Vec::new(),
+            watches: Vec::new(),
             debug_port: 9003,
             debug_remote: false,
             debug_first_line: false,
@@ -282,6 +288,8 @@ enum Action {
     GitFileHistory,
     GitStash,
     GitUnstash,
+    EditBreakpoint,
+    ShowBreakpoints,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -305,6 +313,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
+    Action::EditBreakpoint, Action::ShowBreakpoints,
 ];
 
 impl Action {
@@ -396,6 +405,8 @@ impl Action {
             Action::GitFileHistory => "Git: geschiedenis van dit bestand",
             Action::GitStash => "Git: wijzigingen opzijzetten (stash)",
             Action::GitUnstash => "Git: laatste stash terugzetten",
+            Action::EditBreakpoint => "Breakpoint-voorwaarde…",
+            Action::ShowBreakpoints => "Breakpoints bekijken…",
         }
     }
 
@@ -449,6 +460,7 @@ impl Action {
             Action::DebugStepOut => "Shift+F8",
             Action::DebugStop => "Ctrl+F2",
             Action::ToggleBreakpoint => "Ctrl+F8 / klik in kantlijn",
+            Action::EditBreakpoint => "Ctrl+Shift+F8 / rechtsklik",
             Action::ToggleDebug => "Alt+5",
             Action::RenameSymbol => "Shift+F6",
             Action::FormatCode => "Ctrl+Alt+L",
@@ -815,6 +827,10 @@ enum Dialog {
     GitRollback { files: Vec<git::FileStatus> },
     /// Bevestiging voor een git-opdracht die niet ongedaan kan worden (titel, tekst, knop, opdrachten)
     GitConfirm { title: String, text: String, button: String, cmds: Vec<Vec<String>> },
+    /// Voorwaarde en aantal van een breakpoint (regel 1-gebaseerd)
+    EditBreakpoint { path: PathBuf, line: usize, cond: String, hits: String, focus: bool },
+    /// Overzicht van alle breakpoints
+    Breakpoints,
     NewBranch { name: String, focus: bool },
     /// Lokale geschiedenis van tab `uid`: versies (nieuwste eerst), selectie, geladen versie
     History { uid: u64, list: Vec<(u64, PathBuf)>, sel: usize, old: Option<(usize, String)> },
@@ -909,6 +925,7 @@ struct SuosStorm {
     blame_wait: (u64, u64, f64),
     dbg: debug::Debugger,
     dbg_eval: String,
+    dbg_watch: String,
     /// uitgeklapte variabelen (fullname)
     dbg_open: HashSet<String>,
     /// tijdstip waarop "debuggen" een script startte (voor de melding als Xdebug niet verbindt)
@@ -1441,6 +1458,7 @@ impl SuosStorm {
             blame_wait: (0, 0, 0.0),
             dbg: debug::Debugger::new(Self::repaint_fn(&cc.egui_ctx)),
             dbg_eval: String::new(),
+            dbg_watch: String::new(),
             dbg_open: HashSet::new(),
             dbg_run: None,
             brand: Brand::load(&cc.egui_ctx),
@@ -2099,6 +2117,8 @@ impl SuosStorm {
             | Action::DebugStepOut
             | Action::DebugStop
             | Action::ToggleBreakpoint
+            | Action::EditBreakpoint
+            | Action::ShowBreakpoints
             | Action::ToggleDebug => self.debug_action(ctx, a),
             Action::RenameSymbol => self.start_rename(ctx),
             Action::FormatCode => self.format_code(ctx, false),
@@ -2177,6 +2197,16 @@ impl SuosStorm {
                     }
                 }
             }
+            Action::EditBreakpoint => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    if let Some(p) = t.path.clone() {
+                        let c = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+                        let line = edit::line_col(&t.text, c).0 + 1;
+                        self.edit_breakpoint(&p, line);
+                    }
+                }
+            }
+            Action::ShowBreakpoints => self.dialog = Some(Dialog::Breakpoints),
             Action::ToggleDebug => self.toggle_bottom(Bottom::Debug),
             _ => {}
         }
@@ -2189,12 +2219,50 @@ impl SuosStorm {
         }
         self.dbg.maps = self.persist.debug_maps.clone();
         self.dbg.stop_at_first_line = self.persist.debug_first_line;
+        self.dbg.bp_opts = self.persist.bp_opts.iter().map(|(p, l, o)| ((debug::key(p), *l), o.clone())).collect();
+        if self.dbg.watches != self.persist.watches {
+            self.dbg.watches = self.persist.watches.clone();
+        }
+    }
+
+    /// Opent het venster voor de voorwaarde van een breakpoint (en zet het breakpoint zo nodig).
+    fn edit_breakpoint(&mut self, path: &Path, line: usize) {
+        let k = git::path_key(path);
+        if !self.persist.breakpoints.iter().any(|(p, l)| *l == line && git::path_key(p) == k) {
+            self.toggle_breakpoint(path, line);
+        }
+        let o = self
+            .persist
+            .bp_opts
+            .iter()
+            .find(|(p, l, _)| *l == line && git::path_key(p) == k)
+            .map(|x| x.2.clone())
+            .unwrap_or_default();
+        self.dialog = Some(Dialog::EditBreakpoint {
+            path: path.to_path_buf(),
+            line,
+            cond: o.condition,
+            hits: if o.hits > 1 { o.hits.to_string() } else { String::new() },
+            focus: true,
+        });
+    }
+
+    /// Slaat de opties van een breakpoint op en zet het opnieuw bij een lopende sessie.
+    fn set_bp_opts(&mut self, path: &Path, line: usize, o: debug::BpOpts) {
+        let k = git::path_key(path);
+        self.persist.bp_opts.retain(|(p, l, _)| !(*l == line && git::path_key(p) == k));
+        if !o.is_empty() {
+            self.persist.bp_opts.push((path.to_path_buf(), line, o));
+        }
+        self.sync_debug_settings();
+        self.dbg.update_breakpoint(path, line);
     }
 
     fn toggle_breakpoint(&mut self, path: &Path, line: usize) {
         let k = git::path_key(path);
         if let Some(i) = self.persist.breakpoints.iter().position(|(p, l)| *l == line && git::path_key(p) == k) {
             self.persist.breakpoints.remove(i);
+            self.persist.bp_opts.retain(|(p, l, _)| !(*l == line && git::path_key(p) == k));
             self.dbg.remove_breakpoint(path, line);
         } else {
             self.persist.breakpoints.push((path.to_path_buf(), line));
@@ -2209,7 +2277,8 @@ impl SuosStorm {
         };
         let Some(path) = t.path.clone() else { return };
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        let is_node = matches!(ext.as_str(), "js" | "mjs" | "cjs");
+        // TypeScript: Node 22.18+/23.6+ haalt de types zelf weg (regelnummers blijven gelijk)
+        let is_node = matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "mts" | "cts");
         if !is_node && !matches!(ext.as_str(), "php" | "phtml" | "inc") {
             let msg = if matches!(ext.as_str(), "ts" | "mts" | "cts" | "tsx") {
                 "TypeScript debuggen kan nog niet direct; debug de gecompileerde .js of koppel aan een Node-proces"
@@ -2366,10 +2435,8 @@ impl SuosStorm {
                 }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     let n = self.persist.breakpoints.len();
-                    if n > 0 && ui.small_button(format!("Breakpoints wissen ({n})")).clicked() {
-                        for (p, l) in std::mem::take(&mut self.persist.breakpoints) {
-                            self.dbg.remove_breakpoint(&p, l);
-                        }
+                    if n > 0 && ui.small_button(format!("Breakpoints ({n})…")).on_hover_text("Ctrl+Shift+F8 op een regel: voorwaarde instellen").clicked() {
+                        act = Some(Action::ShowBreakpoints);
                     }
                 });
             });
@@ -2470,8 +2537,53 @@ impl SuosStorm {
                     });
                 });
                 ui.separator();
-                // ── evalueren + uitvoer
+                // ── watches, evalueren en uitvoer
                 ui.vertical(|ui| {
+                    ui.label(RichText::new("Watches").small().color(th().text_dim));
+                    let mut remove_w: Option<usize> = None;
+                    egui::ScrollArea::vertical().id_source("dbg_watch").max_height((avail.y * 0.4).max(40.0)).auto_shrink([false, true]).show(ui, |ui| {
+                        for (i, w) in self.persist.watches.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("✕").on_hover_text("Watch verwijderen").clicked() {
+                                    remove_w = Some(i);
+                                }
+                                ui.label(RichText::new(w).monospace().color(th().text));
+                                match self.dbg.watch_vals.get(w) {
+                                    Some(Ok(v)) => {
+                                        let c = if self.dbg.paused() { value_color(v) } else { th().text_dim };
+                                        ui.add(egui::Label::new(RichText::new(format!("= {}", v.summary())).monospace().color(c)).truncate());
+                                    }
+                                    Some(Err(m)) => {
+                                        ui.add(egui::Label::new(RichText::new(m).monospace().color(th().err)).truncate());
+                                    }
+                                    None => {
+                                        ui.label(RichText::new("—").color(th().text_dim));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.dbg_watch)
+                            .hint_text("+ watch toevoegen (Enter)")
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let w = self.dbg_watch.trim().to_string();
+                        if !w.is_empty() && !self.persist.watches.contains(&w) {
+                            self.persist.watches.push(w);
+                            self.sync_debug_settings();
+                            self.dbg.refresh_watches();
+                        }
+                        self.dbg_watch.clear();
+                        r.request_focus();
+                    }
+                    if let Some(i) = remove_w {
+                        let w = self.persist.watches.remove(i);
+                        self.dbg.watch_vals.remove(&w);
+                    }
+                    ui.separator();
                     ui.label(RichText::new("Evalueren").small().color(th().text_dim));
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut self.dbg_eval)
@@ -4690,7 +4802,9 @@ impl SuosStorm {
         }
 
         // Globaal (meest specifieke combinaties eerst)
-        let a = if k(Modifiers::SHIFT, Key::F6) {
+        let a = if k(cs, Key::F8) {
+            Some(Action::EditBreakpoint)
+        } else if k(Modifiers::SHIFT, Key::F6) {
             Some(Action::RenameSymbol)
         } else if k(alt, Key::F7) {
             Some(Action::FindUsages)
@@ -5049,6 +5163,8 @@ impl SuosStorm {
                                 Some(Action::DebugListen),
                                 Some(Action::DebugAttachNode),
                                 Some(Action::ToggleBreakpoint),
+                                Some(Action::EditBreakpoint),
+                                Some(Action::ShowBreakpoints),
                                 None,
                                 Some(Action::DebugResume),
                                 Some(Action::DebugStepOver),
@@ -6872,6 +6988,18 @@ impl SuosStorm {
                 .collect(),
             None => HashSet::new(),
         };
+        let bp_cond_lines: HashSet<usize> = match &tab_key {
+            Some(k) => self
+                .persist
+                .bp_opts
+                .iter()
+                .filter(|(p, _, o)| git::path_key(p) == *k && !o.is_empty())
+                .map(|(_, l, _)| l.saturating_sub(1))
+                .collect(),
+            None => HashSet::new(),
+        };
+        let mut gutter_rclick: Option<Pos2> = None;
+        let mut edit_bp: Option<usize> = None;
         let bk_lines: HashSet<usize> = match &tab_key {
             Some(k) => self.persist.bookmarks.iter().filter(|(p, _)| git::path_key(p) == *k).map(|(_, l)| *l).collect(),
             None => HashSet::new(),
@@ -6995,6 +7123,9 @@ impl SuosStorm {
                         gutter_click = gresp.interact_pointer_pos();
                     }
                     gutter_hover = gresp.hover_pos();
+                    if gresp.secondary_clicked() {
+                        gutter_rclick = gresp.interact_pointer_pos();
+                    }
                     if gresp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -7080,6 +7211,11 @@ impl SuosStorm {
                             Some(_) if fold_zone => {}
                             other => toggle_bp = other,
                         }
+                    }
+                    // rechtsklik in de kantlijn: voorwaarde van het breakpoint op die regel
+                    if let Some(cp) = gutter_rclick {
+                        let ry = cp.y - gpos.y;
+                        edit_bp = galley.rows.iter().position(|r| ry >= r.rect.min.y && ry < r.rect.max.y);
                     }
                     // "⋯" achter ingeklapte regels
                     for (&s, &is_folded) in &fold_starts {
@@ -7253,6 +7389,10 @@ impl SuosStorm {
                         }
                         if bp_lines.contains(&i) {
                             painter.circle_filled(pos2(gl + 10.0, cy), 5.5, th().breakpoint);
+                            if bp_cond_lines.contains(&i) {
+                                // voorwaardelijk breakpoint: ring
+                                painter.circle_filled(pos2(gl + 10.0, cy), 2.2, th().gutter);
+                            }
                         }
                         if bk_lines.contains(&i) {
                             let r = Rect::from_min_max(pos2(gl + 1.0, y + 1.0), pos2(gl + 4.0, y + row.rect.height() - 1.0));
@@ -7348,6 +7488,9 @@ impl SuosStorm {
             }
         }
 
+        if let (Some(l), Some(p)) = (edit_bp, self.tabs[idx].path.clone()) {
+            self.edit_breakpoint(&p, l + 1);
+        }
         if let Some(h) = blame_click {
             self.git.log_file = None;
             self.open_git_view(&ctx, GitView::Log);
@@ -8185,6 +8328,140 @@ impl SuosStorm {
                     if self.save_all() {
                         self.git_op(ctx, &t, c, None, true);
                     }
+                }
+            }
+            Dialog::EditBreakpoint { path, line, cond, hits, focus } => {
+                let mut save = false;
+                let mut remove = false;
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                win("Breakpoint").show(ctx, |ui| {
+                    ui.label(RichText::new(format!("{name}:{line}")).color(th().heading));
+                    ui.add_space(4.0);
+                    ui.label("Voorwaarde (leeg = altijd pauzeren)");
+                    let r = ui.add(
+                        egui::TextEdit::singleline(cond)
+                            .hint_text("bijv. $i > 10  of  user.id === 3")
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(360.0),
+                    );
+                    if std::mem::take(focus) {
+                        r.request_focus();
+                    }
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Pauzeren vanaf de");
+                        ui.add(egui::TextEdit::singleline(hits).hint_text("1").desired_width(48.0));
+                        ui.label("e keer");
+                    });
+                    ui.label(
+                        RichText::new("Bij PHP telt Xdebug de keren; bij Node.js telt SuosStorm alleen de keren dat de voorwaarde waar is.")
+                            .small()
+                            .color(th().text_dim),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Opslaan").clicked() || enter {
+                            save = true;
+                        }
+                        if ui.button("Breakpoint verwijderen").clicked() {
+                            remove = true;
+                        }
+                        if ui.button("Annuleren").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                let hit_n: Option<u32> = if hits.trim().is_empty() { Some(0) } else { hits.trim().parse().ok() };
+                if save {
+                    match hit_n {
+                        Some(h) => {
+                            keep = false;
+                            let (p, l, o) = (path.clone(), *line, debug::BpOpts { condition: cond.trim().to_string(), hits: h });
+                            self.set_bp_opts(&p, l, o);
+                        }
+                        None => self.set_status("Vul bij het aantal een getal in", true),
+                    }
+                }
+                if remove {
+                    keep = false;
+                    let (p, l) = (path.clone(), *line);
+                    self.toggle_breakpoint(&p, l);
+                }
+            }
+            Dialog::Breakpoints => {
+                let mut goto: Option<(PathBuf, usize)> = None;
+                let mut edit: Option<(PathBuf, usize)> = None;
+                let mut remove: Option<(PathBuf, usize)> = None;
+                let mut clear = false;
+                let root = self.root.clone();
+                win("Breakpoints").show(ctx, |ui| {
+                    if self.persist.breakpoints.is_empty() {
+                        ui.label(RichText::new("Geen breakpoints. Klik in de kantlijn of druk Ctrl+F8.").color(th().text_dim));
+                    }
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        egui::Grid::new("bp_grid").striped(true).num_columns(3).show(ui, |ui| {
+                            for (p, l) in &self.persist.breakpoints {
+                                let shown = root
+                                    .as_deref()
+                                    .and_then(|r| p.strip_prefix(r).ok())
+                                    .map(|x| x.display().to_string())
+                                    .unwrap_or_else(|| p.display().to_string());
+                                if ui.link(format!("{shown}:{l}")).clicked() {
+                                    goto = Some((p.clone(), *l));
+                                }
+                                let k = git::path_key(p);
+                                let o = self.persist.bp_opts.iter().find(|(q, m, _)| m == l && git::path_key(q) == k).map(|x| &x.2);
+                                let mut d = String::new();
+                                if let Some(o) = o {
+                                    if !o.condition.is_empty() {
+                                        d.push_str(&format!("als {}", o.condition));
+                                    }
+                                    if o.hits > 1 {
+                                        if !d.is_empty() {
+                                            d.push_str(", ");
+                                        }
+                                        d.push_str(&format!("vanaf keer {}", o.hits));
+                                    }
+                                }
+                                ui.label(RichText::new(d).monospace().small().color(th().text_dim));
+                                ui.horizontal(|ui| {
+                                    if ui.small_button("Voorwaarde…").clicked() {
+                                        edit = Some((p.clone(), *l));
+                                    }
+                                    if ui.small_button("✕").on_hover_text("Verwijderen").clicked() {
+                                        remove = Some((p.clone(), *l));
+                                    }
+                                });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if !self.persist.breakpoints.is_empty() && ui.button(RichText::new("Alles wissen").color(th().err)).clicked() {
+                            clear = true;
+                        }
+                        if ui.button("Sluiten").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if let Some((p, l)) = goto {
+                    keep = false;
+                    self.open_file(&p, Some((l.saturating_sub(1), 0)));
+                }
+                if let Some((p, l)) = remove {
+                    self.toggle_breakpoint(&p, l);
+                }
+                if clear {
+                    for (p, l) in std::mem::take(&mut self.persist.breakpoints) {
+                        self.dbg.remove_breakpoint(&p, l);
+                    }
+                    self.persist.bp_opts.clear();
+                }
+                if let Some((p, l)) = edit {
+                    self.edit_breakpoint(&p, l);
                 }
             }
             Dialog::NewBranch { name, focus } => {
