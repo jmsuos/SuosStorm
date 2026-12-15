@@ -1085,6 +1085,10 @@ struct SuosStorm {
     split_right: bool,
     /// actieve tab (uid) in het vorige frame
     split_last: u64,
+    /// plek van het linker- en rechtervak (laatste frame)
+    split_rects: [Rect; 2],
+    /// zonder venster (tests): geen dialogen van Windows openen, die zouden blijven wachten
+    headless: bool,
     /// symbool onder de cursor: (tab-uid, rev, bereiken als (regel, tekenkolom))
     doc_hl: Option<(u64, u64, Vec<((usize, usize), (usize, usize))>)>,
     /// laatste cursorstand voor documentHighlight: (uid, rev, cursor, sinds, verstuurd)
@@ -1593,6 +1597,13 @@ impl SuosStorm {
             .unwrap_or_default();
         theme::set(&persist.theme);
         setup_style(&cc.egui_ctx);
+        let mut app = Self::build(&cc.egui_ctx, persist);
+        app.start(&cc.egui_ctx);
+        app
+    }
+
+    /// De app zonder venster en zonder opdrachtregel (ook gebruikt door de tests).
+    fn build(egui_ctx: &egui::Context, persist: Persist) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let shell = if terminal::SHELLS.iter().any(|s| s.0 == persist.shell) { persist.shell.clone() } else { terminal::SHELLS[0].0.to_string() };
         let mut app = SuosStorm {
@@ -1629,6 +1640,8 @@ impl SuosStorm {
             split: None,
             split_right: true,
             split_last: 0,
+            split_rects: [Rect::NOTHING; 2],
+            headless: false,
             doc_hl: None,
             doc_hl_req: (0, 0, 0, 0.0, true),
             ws_syms: (0, String::new(), Vec::new()),
@@ -1651,7 +1664,7 @@ impl SuosStorm {
             last_shift_tap: -10.0,
             title: String::new(),
             structure_filter: String::new(),
-            lsp: lsp::Lsp::new(Self::repaint_fn(&cc.egui_ctx)),
+            lsp: lsp::Lsp::new(Self::repaint_fn(egui_ctx)),
             lsp_notified: HashSet::new(),
             comp_seq: 0,
             comp_wanted: None,
@@ -1662,12 +1675,12 @@ impl SuosStorm {
             blame: HashMap::new(),
             blame_rx: None,
             blame_wait: (0, 0, 0.0),
-            dbg: debug::Debugger::new(Self::repaint_fn(&cc.egui_ctx)),
+            dbg: debug::Debugger::new(Self::repaint_fn(egui_ctx)),
             dbg_eval: String::new(),
             dbg_watch: String::new(),
             dbg_open: HashSet::new(),
             dbg_run: None,
-            brand: Brand::load(&cc.egui_ctx),
+            brand: Brand::load(egui_ctx),
         };
         app.lsp.enabled = app.persist.lsp_enabled;
         app.lsp.overrides = app.persist.lsp_cmds.clone();
@@ -1676,13 +1689,19 @@ impl SuosStorm {
             app.git.head_tx = Some(tx);
             app.git.head_rx = Some(rx);
         }
+        app
+    }
+
+    /// Opdrachtregel en vorige sessie verwerken.
+    fn start(&mut self, ctx: &egui::Context) {
+        let app = self;
 
         // Opdrachtregel: suosstorm.exe <map|bestand>…
         // Opdrachtregel: --thema <vice|neon|ocean|darcula>
         let mut raw: Vec<String> = std::env::args().skip(1).collect();
         if let Some(i) = raw.iter().position(|a| a == "--thema" || a == "--theme") {
             if let Some(id) = raw.get(i + 1).cloned() {
-                app.apply_theme(&cc.egui_ctx, &id);
+                app.apply_theme(ctx, &id);
                 raw.drain(i..=i + 1);
             } else {
                 raw.remove(i);
@@ -1692,7 +1711,7 @@ impl SuosStorm {
         if !args.is_empty() {
             for a in args {
                 if a.is_dir() {
-                    app.open_project(a, &cc.egui_ctx);
+                    app.open_project(a, ctx);
                 } else if a.is_file() {
                     app.open_file(&a, None);
                 }
@@ -1700,7 +1719,7 @@ impl SuosStorm {
         } else if app.persist.restore_session {
             if let Some(p) = app.persist.last_project.clone() {
                 if p.is_dir() {
-                    app.open_project(p, &cc.egui_ctx);
+                    app.open_project(p, ctx);
                 }
             }
             for f in app.persist.open_files.clone() {
@@ -1712,7 +1731,11 @@ impl SuosStorm {
                 app.active = 0;
             }
         }
-        app
+    }
+
+    /// Een bestandsdialoog van Windows, behalve zonder venster (tests).
+    fn file_dialog(&self) -> Option<rfd::FileDialog> {
+        (!self.headless).then(rfd::FileDialog::new)
     }
 
     fn set_status(&mut self, s: impl Into<String>, error: bool) {
@@ -1841,7 +1864,8 @@ impl SuosStorm {
         }
         let need_path = ask_path || self.tabs[idx].path.is_none();
         if need_path {
-            let mut dlg = rfd::FileDialog::new().set_file_name(self.tabs[idx].title());
+            let Some(dlg) = self.file_dialog() else { return false };
+            let mut dlg = dlg.set_file_name(self.tabs[idx].title());
             if let Some(r) = &self.root {
                 dlg = dlg.set_directory(r);
             }
@@ -2052,7 +2076,7 @@ impl SuosStorm {
                 }
             }
             Action::OpenFile => {
-                let mut d = rfd::FileDialog::new();
+                let Some(mut d) = self.file_dialog() else { return };
                 if let Some(r) = &self.root {
                     d = d.set_directory(r);
                 }
@@ -2063,7 +2087,7 @@ impl SuosStorm {
                 }
             }
             Action::OpenFolder => {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                if let Some(p) = self.file_dialog().and_then(|d| d.pick_folder()) {
                     self.open_project(p, ctx);
                 }
             }
@@ -2166,8 +2190,7 @@ impl SuosStorm {
             Action::RunTests => self.run_tests(ctx, String::new()),
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
             Action::CompareWithFile => {
-                if let Some(t) = self.tabs.get(self.active) {
-                    let mut d = rfd::FileDialog::new();
+                if let (Some(t), Some(mut d)) = (self.tabs.get(self.active), self.file_dialog()) {
                     if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()).or(self.root.as_deref()) {
                         d = d.set_directory(dir);
                     }
@@ -7450,10 +7473,12 @@ impl SuosStorm {
                         let mut clicked_other = false;
                         ui.horizontal_top(|ui| {
                             for left in [true, false] {
-                                let is_act = left != self.split_right;
+                                // split_right: het andere vak staat rechts, het actieve dus links
+                                let is_act = left == self.split_right;
                                 ui.allocate_ui_with_layout(vec2(w, avail.y), egui::Layout::top_down(Align::Min), |ui| {
                                     ui.set_width(w);
                                     ui.set_height(avail.y);
+                                    self.split_rects[usize::from(!left)] = ui.max_rect();
                                     let idx = if is_act { act } else { o };
                                     // kopregel met de bestandsnaam van dit vak
                                     let title = self.tabs[idx].title();
@@ -7862,11 +7887,13 @@ impl SuosStorm {
         }
     }
 
-    /// Tekent de editor voor tab `idx`. Geeft `true` als die editor de focus heeft
-    /// (zo wordt het andere vak bij *naast elkaar* actief na een klik).
+    /// Tekent de editor voor tab `idx`. Geeft `true` als er in dit vak met de muis is
+    /// gedrukt (zo wordt het andere vak bij *naast elkaar* actief). Niet op focus afgaan:
+    /// na een klik in de tabbalk heeft de editor van het andere vak die nog even.
     fn editor_ui(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        let rect = ui.available_rect_before_wrap();
         self.editor_pane(ui, idx);
-        self.tabs.get(idx).map(|t| ui.ctx().memory(|m| m.has_focus(t.editor_id()))).unwrap_or(false)
+        ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().map(|p| rect.contains(p)).unwrap_or(false))
     }
 
     fn editor_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
@@ -10053,8 +10080,9 @@ fn edit_match_bracket(s: &str, ci: usize) -> Option<(usize, usize)> {
     check(ci).or_else(|| if ci > 0 { check(ci - 1) } else { None })
 }
 
-impl eframe::App for SuosStorm {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl SuosStorm {
+    /// Eén frame: achtergrondwerk ophalen, toetsen, panelen en uitgestelde acties.
+    fn frame(&mut self, ctx: &egui::Context) {
         self.poll();
         // Taalserver-instellingen volgen
         if self.lsp.enabled != self.persist.lsp_enabled {
@@ -10177,6 +10205,12 @@ impl eframe::App for SuosStorm {
             ctx.request_repaint_after(Duration::from_secs(5));
         }
     }
+}
+
+impl eframe::App for SuosStorm {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame(ctx);
+    }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.persist.open_files = self.tabs.iter().filter_map(|t| t.path.clone()).collect();
@@ -10253,5 +10287,286 @@ mod tests {
         assert_eq!(word_bounds("a $b", 1), Some((0, 1)));
         assert_eq!(word_bounds("  ", 1), None);
         assert_eq!(tidy_whitespace("a  \nb\t\n\n\n"), "a\nb\n");
+    }
+    // ─────────── De hele app zonder venster ───────────
+
+    /// Een SuosStorm op een egui-context zonder venster, met een eigen tijdelijke map.
+    struct Harness {
+        app: SuosStorm,
+        ctx: egui::Context,
+        dir: PathBuf,
+        events: Vec<egui::Event>,
+    }
+
+    impl Harness {
+        fn new(name: &str) -> Harness {
+            let dir = std::env::temp_dir().join(format!("suos_ui_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let ctx = egui::Context::default();
+            let persist = Persist { lsp_enabled: false, restore_session: false, ..Default::default() };
+            let mut app = SuosStorm::build(&ctx, persist);
+            app.headless = true;
+            app.history = Some(history::History::new(dir.join("_geschiedenis")));
+            let mut h = Harness { app, ctx, dir, events: Vec::new() };
+            h.frames(2);
+            h
+        }
+
+        /// Maakt een bestand in de tijdelijke map en opent het.
+        fn open(&mut self, name: &str, text: &str) -> PathBuf {
+            let p = self.dir.join(name);
+            std::fs::write(&p, text).unwrap();
+            self.app.open_file(&p, None);
+            self.frames(2);
+            p
+        }
+
+        fn frames(&mut self, n: usize) {
+            for _ in 0..n {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
+                    events: std::mem::take(&mut self.events),
+                    ..Default::default()
+                };
+                let app = &mut self.app;
+                let _ = self.ctx.run(input, |ctx| app.frame(ctx));
+            }
+        }
+
+        fn action(&mut self, a: Action) {
+            let ctx = self.ctx.clone();
+            self.app.run_action(&ctx, a);
+            self.frames(1);
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            for pressed in [true, false] {
+                self.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+            }
+            self.frames(1);
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            self.events.push(egui::Event::PointerMoved(pos));
+            self.frames(1);
+            for pressed in [true, false] {
+                self.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                self.frames(1);
+            }
+            self.frames(1);
+        }
+
+        fn select(&mut self, a: usize, b: usize) {
+            let t = &mut self.app.tabs[self.app.active];
+            t.sel = (a, b);
+            set_sel(&self.ctx, t.editor_id(), a, b);
+        }
+
+        fn text(&self) -> &str {
+            &self.app.tabs[self.app.active].text
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Elke actie staat één keer in de lijst, met een eigen naam en sneltoets.
+    #[test]
+    fn actions_are_consistent() {
+        let mut labels = HashSet::new();
+        let mut keys: HashMap<&str, Action> = HashMap::new();
+        for a in ALL_ACTIONS {
+            assert!(!a.label().is_empty(), "{a:?} heeft geen naam");
+            assert!(labels.insert(a.label()), "naam dubbel: {}", a.label());
+            let k = a.shortcut();
+            if !k.is_empty() {
+                if let Some(b) = keys.insert(k, *a) {
+                    // stoppen werkt voor uitvoeren en debuggen
+                    let same = matches!((a, b), (Action::DebugStop, Action::StopRun) | (Action::StopRun, Action::DebugStop));
+                    assert!(same, "sneltoets {k} dubbel: {a:?} en {b:?}");
+                }
+            }
+        }
+    }
+
+    /// Typen in de editor via echte egui-invoer, en opslaan met behoud van CRLF en BOM.
+    #[test]
+    fn type_and_save_keeps_line_endings() {
+        let mut h = Harness::new("opslaan");
+        let p = h.open("a.php", "\u{feff}<?php\r\necho 1;\r\n");
+        assert_eq!(h.text(), "<?php\necho 1;\n");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.events.push(egui::Event::Text("x".into()));
+        h.frames(2);
+        assert!(h.app.tabs[0].dirty);
+        assert!(h.text().contains('x'), "{:?}", h.text());
+        h.key(Key::S, Modifiers::COMMAND);
+        assert!(!h.app.tabs[0].dirty, "Ctrl+S slaat niet op");
+        let bytes = std::fs::read(&p).unwrap();
+        let s = String::from_utf8(bytes).unwrap();
+        assert!(s.starts_with('\u{feff}'), "BOM weg");
+        assert_eq!(s.matches("\r\n").count(), 2, "{s:?}");
+        assert_eq!(s.matches('\n').count(), 2);
+        // de opgeslagen versie staat in de lokale geschiedenis
+        assert_eq!(h.app.history.as_ref().unwrap().list(&p).len(), 1);
+    }
+
+    /// Ctrl+Alt+V: variabele extraheren, daarna hernoemen (zonder taalserver binnen het bestand).
+    #[test]
+    fn extract_variable_then_rename() {
+        let mut h = Harness::new("extraheren");
+        h.open("a.php", "<?php\nfunction f($user) {\n    echo strtoupper($user->getNaam());\n}\n");
+        let lo = h.text().find("$user->").unwrap();
+        let lo = h.text()[..lo].chars().count();
+        h.select(lo, lo + "$user->getNaam()".len());
+        h.key(Key::V, Modifiers::COMMAND | Modifiers::ALT);
+        assert_eq!(h.text(), "<?php\nfunction f($user) {\n    $naam = $user->getNaam();\n    echo strtoupper($naam);\n}\n");
+        let Some(Dialog::RenameSymbol { old, ci, uid, .. }) = h.app.dialog.take() else {
+            panic!("geen hernoemvenster");
+        };
+        assert_eq!(old, "$naam");
+        h.app.do_rename(&old, "$titel", ci, uid);
+        h.frames(1);
+        assert_eq!(h.text(), "<?php\nfunction f($user) {\n    $titel = $user->getNaam();\n    echo strtoupper($titel);\n}\n");
+        // zonder selectie: niets veranderd
+        let before = h.text().to_string();
+        h.select(3, 3);
+        h.action(Action::ExtractVariable);
+        assert_eq!(h.text(), before);
+    }
+
+    /// Editor naast elkaar: aanzetten, van vak wisselen via tabbalk en klik, uitzetten.
+    #[test]
+    fn split_editor() {
+        let mut h = Harness::new("naast");
+        h.open("a.txt", "aaa\n");
+        h.open("b.txt", "bbb\n");
+        let (ua, ub) = (h.app.tabs[0].uid, h.app.tabs[1].uid);
+        assert_eq!(h.app.active, 1);
+        h.action(Action::SplitEditor);
+        assert_eq!(h.app.split, Some(ua), "het vorige bestand gaat naar het andere vak");
+        assert!(h.app.split_right);
+        h.frames(2);
+        // b (actief) links, a rechts
+        let [l, r] = h.app.split_rects;
+        assert!(l.max.x <= r.min.x && l.width() > 100.0, "{l:?} {r:?}");
+        // tab a in de tabbalk aanklikken: a wordt actief, b gaat naar het andere vak (links)
+        h.app.active = 0;
+        h.frames(1);
+        assert_eq!((h.app.active, h.app.split, h.app.split_right), (0, Some(ub), false));
+        // in het linkervak (b) klikken maakt dat vak weer actief
+        let left = h.app.split_rects[0];
+        assert!(left.width() > 100.0, "{left:?}");
+        h.click(left.center());
+        assert_eq!(h.app.tabs[h.app.active].uid, ub, "klik in het andere vak");
+        assert_eq!(h.app.split, Some(ua));
+        assert!(h.app.split_right, "de vakken blijven op hun plek");
+        // tab sluiten die in het andere vak staat: weer één vak
+        h.app.close_tab(0, true);
+        h.frames(1);
+        assert_eq!(h.app.split, None);
+        h.action(Action::SplitEditor);
+        assert_eq!(h.app.split, None, "met één bestand kan niet");
+    }
+
+    /// Sneltoetsen in de editor gaan via `handle_keys` naar `edit.rs`.
+    #[test]
+    fn editor_keys() {
+        let mut h = Harness::new("toetsen");
+        h.open("a.js", "een();\ntwee();\n");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(0, 0);
+        h.key(Key::D, Modifiers::COMMAND);
+        assert_eq!(h.text(), "een();\neen();\ntwee();\n");
+        // de cursor staat op de kopie; na Ctrl+/ gaat hij een regel omlaag (zoals PhpStorm)
+        h.key(Key::Slash, Modifiers::COMMAND);
+        assert_eq!(h.text(), "een();\n// een();\ntwee();\n");
+        h.key(Key::Slash, Modifiers::COMMAND);
+        assert_eq!(h.text(), "een();\n// een();\n// twee();\n");
+        // regel 2 weer aan
+        h.select(7, 7);
+        h.key(Key::Slash, Modifiers::COMMAND);
+        assert_eq!(h.text(), "een();\neen();\n// twee();\n");
+        // regel 3 omhoog verplaatsen
+        h.select(16, 16);
+        h.key(Key::ArrowUp, Modifiers::ALT | Modifiers::SHIFT);
+        assert_eq!(h.text(), "een();\n// twee();\neen();\n");
+    }
+
+    /// Ctrl+Shift+A, naam typen, Enter: de gekozen actie wordt uitgevoerd.
+    #[test]
+    fn palette_runs_action() {
+        let mut h = Harness::new("palet");
+        h.open("a.txt", "a\n");
+        h.open("b.txt", "b\n");
+        h.key(Key::A, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert!(h.app.palette.open);
+        assert!(h.app.palette.query.starts_with('>'), "{:?}", h.app.palette.query);
+        h.frames(1);
+        h.events.push(egui::Event::Text("naast elkaar aan".into()));
+        h.frames(2);
+        assert!(!h.app.palette.items.is_empty(), "geen resultaten voor {:?}", h.app.palette.query);
+        h.key(Key::Enter, Modifiers::NONE);
+        h.frames(1);
+        assert!(!h.app.palette.open);
+        assert!(h.app.split.is_some(), "Editor naast elkaar is niet uitgevoerd");
+    }
+
+    /// Alle acties zonder processen of netwerk (dialogen van Windows zijn uit): geen paniek,
+    /// ook niet met twee open tabs en daarna zonder tabs.
+    #[test]
+    fn actions_do_not_panic() {
+        let mut h = Harness::new("acties");
+        h.open("a.php", "<?php\nfunction f() {\n    return 1;\n}\n// TODO iets\n");
+        h.open("b.js", "const a = [1, 2];\n");
+        let skip = [
+            Action::Quit, Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
+            Action::RunTests, Action::GitInit, Action::GitPush, Action::GitPull,
+        ];
+        // waakhond: blijft een actie hangen (bijv. op een venster), dan stopt de test met de naam
+        // in plaats van de CI eindeloos te laten wachten
+        let now: std::sync::Arc<std::sync::Mutex<(String, Instant)>> =
+            std::sync::Arc::new(std::sync::Mutex::new((String::new(), Instant::now())));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let (now, done) = (now.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let (name, since) = now.lock().unwrap().clone();
+                    if since.elapsed() > Duration::from_secs(30) {
+                        use std::io::Write;
+                        let _ = writeln!(std::io::stderr(), "actions_do_not_panic: {name} blijft hangen (>30 s)");
+                        std::process::exit(101);
+                    }
+                }
+            });
+        }
+        for round in 0..2 {
+            for &a in ALL_ACTIONS {
+                if skip.contains(&a) {
+                    continue;
+                }
+                *now.lock().unwrap() = (format!("{a:?} (ronde {round})"), Instant::now());
+                h.action(a);
+                h.frames(1);
+                h.app.dialog = None;
+                h.app.palette.open = false;
+                h.app.find.open = false;
+            }
+            if round == 0 {
+                for i in (0..h.app.tabs.len()).rev() {
+                    h.app.close_tab(i, true);
+                }
+                h.frames(1);
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
