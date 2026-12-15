@@ -100,6 +100,7 @@ impl<'a> Checker<'a> {
             severity: sev,
             message: msg,
             source: if self.mode == Mode::Xml { "xml".into() } else { "html".into() },
+            raw: None,
         });
     }
 
