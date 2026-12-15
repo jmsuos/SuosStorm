@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::debug::{replace_children, Debugger, Event, Frame, State, Var};
+use crate::debug::{replace_children, BpOpts, Debugger, Event, Frame, State, Var};
 use crate::lsp::uri_to_path;
 use crate::terminal::Repaint;
 
@@ -31,6 +31,7 @@ enum Req {
     Scope { gen: u64, frame: usize, order: usize },
     Props { gen: u64, target: String },
     Eval { gen: u64, expr: String },
+    Watch { gen: u64, expr: String },
     Hover { gen: u64, name: String },
     BpSet { key: String, line: usize },
     Other,
@@ -267,6 +268,30 @@ fn props_to_vars(res: &Value) -> Vec<Var> {
 
 /// Regex (JavaScript) die de script-URL van een lokaal bestand matcht, zowel als
 /// `file:///C:/…` als als `C:\…`, met hoofdletterongevoelige stationsletter.
+enum ReqKind {
+    Watch,
+    Other,
+}
+
+/// CDP-voorwaarde voor een breakpoint. Een minimum aantal keer wordt met een teller in
+/// `globalThis.__suosHits[id]` nagebootst; die telt alleen als de voorwaarde waar is.
+pub fn node_condition(o: &BpOpts, id: &str) -> String {
+    let c = o.condition.trim();
+    if o.hits <= 1 {
+        return c.to_string();
+    }
+    let id = serde_json::to_string(id).unwrap_or_default();
+    let cnt = format!(
+        "((globalThis.__suosHits = globalThis.__suosHits || {{}})[{id}] = (globalThis.__suosHits[{id}] || 0) + 1) >= {}",
+        o.hits
+    );
+    if c.is_empty() {
+        cnt
+    } else {
+        format!("({c}) && {cnt}")
+    }
+}
+
 pub fn url_regex(path: &Path) -> String {
     fn esc(s: &str) -> String {
         let mut o = String::new();
@@ -372,11 +397,14 @@ impl Debugger {
         if !n.connected {
             return; // wordt bij verbinden alsnog gezet
         }
-        n.send(
-            "Debugger.setBreakpointByUrl",
-            json!({"lineNumber": line.saturating_sub(1), "urlRegex": url_regex(path), "columnNumber": 0}),
-            Req::BpSet { key: key(path), line },
-        );
+        let k = key(path);
+        let o = self.bp_opts.get(&(k.clone(), line)).cloned().unwrap_or_default();
+        let mut params = json!({"lineNumber": line.saturating_sub(1), "urlRegex": url_regex(path), "columnNumber": 0});
+        let cond = node_condition(&o, &format!("{k}:{line}:{}", n.next_id));
+        if !cond.is_empty() {
+            params["condition"] = json!(cond);
+        }
+        n.send("Debugger.setBreakpointByUrl", params, Req::BpSet { key: k, line });
     }
 
     pub(crate) fn node_remove_breakpoint(&mut self, path: &Path, line: usize) {
@@ -426,6 +454,18 @@ impl Debugger {
             "Runtime.getProperties",
             json!({"objectId": object_id, "ownProperties": true, "generatePreview": false}),
             Req::Props { gen, target: object_id.to_string() },
+        );
+    }
+
+    pub(crate) fn node_watch(&mut self, expr: &str) {
+        let frame = self.frame;
+        let Some(n) = &mut self.node else { return };
+        let Some((cfid, _, _)) = n.frames.get(frame).cloned() else { return };
+        let gen = n.gen;
+        n.send(
+            "Debugger.evaluateOnCallFrame",
+            json!({"callFrameId": cfid, "expression": expr, "silent": true}),
+            Req::Watch { gen, expr: expr.to_string() },
         );
     }
 
@@ -485,6 +525,7 @@ impl Debugger {
         let Some(n) = &mut self.node else { return };
         if let Some(id) = v.get("id").and_then(|i| i.as_i64()) {
             let Some(req) = n.pending.remove(&id) else { return };
+            let req_kind = if matches!(req, Req::Watch { .. }) { ReqKind::Watch } else { ReqKind::Other };
             let res = v.get("result").cloned().unwrap_or(Value::Null);
             let err = v.pointer("/error/message").and_then(|m| m.as_str()).map(String::from);
             match req {
@@ -505,10 +546,8 @@ impl Debugger {
                         replace_children(&mut self.vars, &target, kids);
                     }
                 }
-                Req::Eval { gen, expr } => {
-                    if gen != n.gen {
-                        return;
-                    }
+                Req::Eval { gen, expr } | Req::Watch { gen, expr } if gen == n.gen => {
+                    let watch = matches!(req_kind, ReqKind::Watch);
                     let r = if let Some(ex) = res.get("exceptionDetails") {
                         Err(ex
                             .pointer("/exception/description")
@@ -524,11 +563,16 @@ impl Debugger {
                     } else {
                         Ok(remote_to_var(&expr, res.get("result").unwrap_or(&Value::Null)))
                     };
-                    self.evals.push((expr, r));
-                    if self.evals.len() > 50 {
-                        let _ = self.evals.remove(0);
+                    if watch {
+                        self.watch_vals.insert(expr, r);
+                    } else {
+                        self.evals.push((expr, r));
+                        if self.evals.len() > 50 {
+                            let _ = self.evals.remove(0);
+                        }
                     }
                 }
+                Req::Eval { .. } | Req::Watch { .. } => {}
                 Req::Hover { gen, name } => {
                     if gen != n.gen || res.get("exceptionDetails").is_some() {
                         return;
@@ -608,6 +652,7 @@ impl Debugger {
                 self.hover = None;
                 self.state = State::Break(file, line);
                 self.node_load_scopes(0);
+                self.refresh_watches();
                 out.push(Event::Paused);
             }
             "Debugger.resumed" => {
@@ -646,6 +691,16 @@ impl Debugger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditions() {
+        assert_eq!(node_condition(&BpOpts::default(), "a"), "");
+        assert_eq!(node_condition(&BpOpts { condition: " i > 2 ".into(), hits: 1 }, "a"), "i > 2");
+        let h = node_condition(&BpOpts { condition: String::new(), hits: 3 }, "x:1");
+        assert!(h.contains("[\"x:1\"]") && h.ends_with(">= 3"), "{h}");
+        let both = node_condition(&BpOpts { condition: "i > 2".into(), hits: 3 }, "x");
+        assert!(both.starts_with("(i > 2) && "), "{both}");
+    }
 
     #[test]
     fn regex_for_paths() {
@@ -751,5 +806,95 @@ mod tests {
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(ended, "Node is na de sessie niet gestopt");
+    }
+
+    /// Voorwaardelijk breakpoint met minimum aantal en een watch, met echte Node.js.
+    #[test]
+    #[ignore]
+    fn real_node_conditions() {
+        let node = crate::lsp::find_program("node").expect("node niet gevonden");
+        let dir = std::env::temp_dir().join(format!("suos_nodec_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("lus.js");
+        std::fs::write(&file, "let som = 0;\nfor (let i = 0; i < 10; i++) {\n  som += i;\n}\nconsole.log(som);\n").unwrap();
+        let port = free_port();
+        let mut child = std::process::Command::new(&node)
+            .arg(format!("--inspect-brk=127.0.0.1:{port}"))
+            .arg(&file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut d = Debugger::new(Arc::new(|| {}));
+        // oneven i, en dan de derde keer: i = 5
+        d.bp_opts.insert((key(&file), 3), BpOpts { condition: "i % 2 === 1".into(), hits: 3 });
+        d.watches = vec!["i * 10".into()];
+        d.attach_node(port, Duration::from_secs(10));
+        let bps = vec![(file.clone(), 3usize)];
+        let t = Instant::now();
+        while !(d.paused() && d.watch_vals.contains_key("i * 10")) && t.elapsed() < Duration::from_secs(15) {
+            d.poll(&bps);
+            thread::sleep(Duration::from_millis(15));
+        }
+        // vanaf de derde keer pauzeert hij bij elke oneven i: 5, 7 en 9
+        let mut seen = Vec::new();
+        let t = Instant::now();
+        while d.session() && t.elapsed() < Duration::from_secs(20) {
+            d.poll(&bps);
+            if d.paused() {
+                if let Some(Ok(v)) = d.watch_vals.get("i * 10") {
+                    seen.push(v.summary());
+                    d.watch_vals.clear();
+                    d.resume();
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, vec!["50", "70", "90"]);
+    }
+
+    /// TypeScript zonder bronkaarten: Node haalt de types weg en de regels blijven gelijk.
+    #[test]
+    #[ignore]
+    fn real_node_typescript() {
+        let node = crate::lsp::find_program("node").expect("node niet gevonden");
+        let dir = std::env::temp_dir().join(format!("suos_nodets_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("groet.ts");
+        std::fs::write(
+            &file,
+            "interface P {\n  naam: string;\n}\nfunction groet(p: P): string {\n  const t: string = `hoi ${p.naam}`;\n  return t;\n}\nconsole.log(groet({ naam: 'x' }));\n",
+        )
+        .unwrap();
+        let port = free_port();
+        let mut child = std::process::Command::new(&node)
+            .arg(format!("--inspect-brk=127.0.0.1:{port}"))
+            .arg(&file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut d = Debugger::new(Arc::new(|| {}));
+        d.attach_node(port, Duration::from_secs(10));
+        let bps = vec![(file.clone(), 6usize)]; // return t;
+        let t = Instant::now();
+        while !(d.paused() && d.vars.iter().any(|v| v.name == "t")) && t.elapsed() < Duration::from_secs(15) {
+            d.poll(&bps);
+            thread::sleep(Duration::from_millis(15));
+        }
+        let state = d.state.clone();
+        let tv = d.vars.iter().find(|v| v.name == "t").map(|v| v.summary());
+        d.resume();
+        let t = Instant::now();
+        while d.session() && t.elapsed() < Duration::from_secs(5) {
+            d.poll(&bps);
+            thread::sleep(Duration::from_millis(15));
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(state, State::Break(_, 6)), "{state:?}");
+        assert_eq!(tv.as_deref(), Some("\"hoi x\""));
     }
 }

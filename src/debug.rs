@@ -345,6 +345,35 @@ pub enum State {
     Break(PathBuf, usize),
 }
 
+/// Extra instellingen van een breakpoint.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BpOpts {
+    /// alleen pauzeren als deze expressie waar is (leeg = altijd)
+    pub condition: String,
+    /// pas pauzeren vanaf de zoveelste keer (0 of 1 = meteen)
+    pub hits: u32,
+}
+
+impl BpOpts {
+    pub fn is_empty(&self) -> bool {
+        self.condition.trim().is_empty() && self.hits <= 1
+    }
+}
+
+/// Argumenten voor Xdebug `breakpoint_set`.
+pub fn xdebug_bp_args(uri: &str, line: usize, o: &BpOpts) -> String {
+    let cond = o.condition.trim();
+    let mut a = format!("-t {} -f {} -n {line}", if cond.is_empty() { "line" } else { "conditional" }, Debugger::quote(uri));
+    if o.hits > 1 {
+        a.push_str(&format!(" -h {} -o >=", o.hits));
+    }
+    if !cond.is_empty() {
+        a.push_str(&format!(" -- {}", b64_encode(cond.as_bytes())));
+    }
+    a
+}
+
 pub enum Event {
     Notice(String, bool),
     Output(String),
@@ -367,6 +396,7 @@ enum Cmd {
     Context(usize),
     Property(String),
     Eval(String),
+    Watch(String),
     HoverEval(String),
     BpSet(String, usize),
     Other,
@@ -386,6 +416,11 @@ pub struct Debugger {
     /// hover: (expressie, waarde)
     pub hover: Option<(String, Option<Var>)>,
     pub stop_at_first_line: bool,
+    /// voorwaarden en aantallen per breakpoint: (pad-sleutel, regel 1-gebaseerd)
+    pub bp_opts: HashMap<(String, usize), BpOpts>,
+    /// watch-expressies; worden bij elke pauze en framewissel opnieuw geëvalueerd
+    pub watches: Vec<String>,
+    pub watch_vals: HashMap<String, Result<Var, String>>,
     stop_flag: Option<Arc<AtomicBool>>,
     tx: Sender<Incoming>,
     rx: Receiver<Incoming>,
@@ -401,7 +436,7 @@ pub struct Debugger {
     pub(crate) node: Option<crate::cdp::NodeConn>,
 }
 
-fn key(p: &Path) -> String {
+pub fn key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('/', "\\");
     if cfg!(windows) {
         s.to_lowercase()
@@ -425,6 +460,9 @@ impl Debugger {
             evals: Vec::new(),
             hover: None,
             stop_at_first_line: false,
+            bp_opts: HashMap::new(),
+            watches: Vec::new(),
+            watch_vals: HashMap::new(),
             stop_flag: None,
             tx,
             rx,
@@ -578,6 +616,35 @@ impl Debugger {
                 return self.node_load_scopes(level);
             }
             self.send("context_get", &format!("-d {level} -c 0"), Cmd::Context(level));
+            self.refresh_watches();
+        }
+    }
+
+    pub fn opts_for(&self, path: &Path, line: usize) -> BpOpts {
+        self.bp_opts.get(&(key(path), line)).cloned().unwrap_or_default()
+    }
+
+    /// Breakpoint opnieuw zetten na het wijzigen van de voorwaarde of het aantal.
+    pub fn update_breakpoint(&mut self, path: &Path, line: usize) {
+        self.remove_breakpoint(path, line);
+        self.set_breakpoint(path, line);
+    }
+
+    /// Alle watches opnieuw evalueren (alleen als het script gepauzeerd is).
+    pub fn refresh_watches(&mut self) {
+        if !self.paused() {
+            return;
+        }
+        for w in self.watches.clone() {
+            if w.trim().is_empty() {
+                continue;
+            }
+            if self.node.is_some() {
+                self.node_watch(&w);
+            } else {
+                let args = format!("-- {}", b64_encode(w.as_bytes()));
+                self.send("eval", &args, Cmd::Watch(w));
+            }
         }
     }
 
@@ -622,7 +689,7 @@ impl Debugger {
             return;
         }
         let uri = to_remote(&self.maps, path);
-        let args = format!("-t line -f {} -n {}", Self::quote(&uri), line);
+        let args = xdebug_bp_args(&uri, line, &self.opts_for(path, line));
         self.send("breakpoint_set", &args, Cmd::BpSet(key(path), line));
     }
 
@@ -752,6 +819,7 @@ impl Debugger {
                                 self.hover = None;
                                 self.send("stack_get", "", Cmd::Stack);
                                 self.send("context_get", "-d 0 -c 0", Cmd::Context(0));
+                                self.refresh_watches();
                                 out.push(Event::Paused);
                             }
                             Some("stopping") | Some("stopped") => {
@@ -808,6 +876,14 @@ impl Debugger {
                         if self.evals.len() > 50 {
                             let _ = self.evals.remove(0);
                         }
+                    }
+                    Cmd::Watch(expr) => {
+                        let r = match (x.child("property"), err) {
+                            (Some(p), _) => Ok(parse_var(p)),
+                            (None, Some(e)) => Err(e),
+                            (None, None) => Err("geen resultaat".into()),
+                        };
+                        self.watch_vals.insert(expr, r);
                     }
                     Cmd::BpSet(k, line) => match (x.attr("id"), err) {
                         (Some(id), _) => {
@@ -987,6 +1063,18 @@ mod tests {
 
     /// Simuleert Xdebug: verbindt met de debugger en speelt een korte sessie af.
     #[test]
+    fn bp_args() {
+        let plain = xdebug_bp_args("file:///c:/a.php", 7, &BpOpts::default());
+        assert_eq!(plain, "-t line -f \"file:///c:/a.php\" -n 7");
+        let o = BpOpts { condition: " $i == 3 ".into(), hits: 0 };
+        assert!(!o.is_empty());
+        assert_eq!(xdebug_bp_args("f", 1, &o), format!("-t conditional -f \"f\" -n 1 -- {}", b64_encode(b"$i == 3")));
+        let h = BpOpts { condition: String::new(), hits: 5 };
+        assert_eq!(xdebug_bp_args("f", 1, &h), "-t line -f \"f\" -n 1 -h 5 -o >=");
+        assert!(BpOpts { condition: "  ".into(), hits: 1 }.is_empty());
+    }
+
+    #[test]
     fn fake_xdebug_session() {
         let mut d = Debugger::new(Arc::new(|| {}));
         d.port = 39_003 + (std::process::id() % 1000) as u16;
@@ -1043,6 +1131,8 @@ mod tests {
             cmds
         });
         let bps = vec![(file.clone(), 3usize)];
+        d.bp_opts.insert((key(&file), 3), BpOpts { condition: "$x > 1".into(), hits: 2 });
+        d.watches = vec!["$x * 2".into()];
         let wait = |d: &mut Debugger, cond: &dyn Fn(&Debugger) -> bool| {
             let t = std::time::Instant::now();
             while !cond(d) && t.elapsed() < Duration::from_secs(5) {
@@ -1054,6 +1144,8 @@ mod tests {
         wait(&mut d, &|d| d.paused() && d.vars.len() == 2 && !d.stack.is_empty());
         assert_eq!(d.state, State::Break(file.clone(), 3));
         assert_eq!(d.vars[0].summary(), "5");
+        wait(&mut d, &|d| d.watch_vals.contains_key("$x * 2"));
+        assert_eq!(d.watch_vals["$x * 2"].as_ref().unwrap().summary(), "6");
         d.expand("$a");
         wait(&mut d, &|d| !d.vars[1].children.is_empty());
         assert_eq!(d.vars[1].children[0].summary(), "\"hi\"");
@@ -1063,7 +1155,9 @@ mod tests {
         d.resume();
         wait(&mut d, &|d| !d.session());
         let cmds = fake.join().unwrap();
-        assert!(cmds.iter().any(|c| c.starts_with("breakpoint_set") && c.contains("-n 3")), "{cmds:?}");
+        let bp = cmds.iter().find(|c| c.starts_with("breakpoint_set")).expect("geen breakpoint_set");
+        assert!(bp.contains("-t conditional") && bp.contains("-n 3") && bp.contains("-h 2 -o >="), "{bp}");
+        assert!(bp.ends_with(&format!("-- {}", b64_encode(b"$x > 1"))), "{bp}");
         assert!(cmds.iter().any(|c| c.starts_with("eval") && c.contains("JHggKyAx")));
         d.stop_listening();
     }
