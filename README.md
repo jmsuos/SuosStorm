@@ -27,6 +27,9 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Uitvoeren** | `Shift+F10` draait het huidige bestand (php, node, python, cargo, go, bat, ps1, html). Er is ook een *PHP-ontwikkelserver* (`php -S localhost:8000`). |
 | **Instellingen per project** | `.editorconfig` wordt gelezen (`indent_style`, `indent_size`/`tab_width`, `end_of_line` voor nieuwe bestanden, `insert_final_newline`, `trim_trailing_whitespace`). Daarnaast kun je in *Instellingen* per taal inspringen instellen; `.editorconfig` gaat daar voor. |
 | **Lokale geschiedenis** | Bij elk opslaan wordt een versie bewaard (maximaal 50 per bestand, tot 2 MB). *Bestand → Lokale geschiedenis…* toont per versie het verschil met de huidige tekst en kan een versie terugzetten. |
+| **HTTP-client** | In een `.http`-bestand voert `Ctrl+Enter` (of *▶ Uitvoeren* boven de editor) het verzoek onder de cursor uit via `curl`: verzoeken gescheiden door `###`, headers, body, variabelen (`@basis = https://…`, `{{basis}}`). Het paneel *HTTP* toont status, tijd, headers en de body (JSON netjes ingesprongen). |
+| **Tests** | *Uitvoeren → Tests uitvoeren* (`Ctrl+Shift+F10`) herkent PHPUnit, pytest, Vitest, `cargo test` en `npm test`, draait ze in de terminal en toont de resultaten in het paneel *Tests* (mislukte eerst, melding, dubbelklik opent de test, één test opnieuw draaien). |
+| **Vergelijken** | Twee teksten naast elkaar met de wijzigingen gemarkeerd: *Naast elkaar vergelijken* in het git-paneel (HEAD ↔ huidige versie), *Naast elkaar* in de lokale geschiedenis en *Bestand → Vergelijken met bestand…*. |
 | **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
 | **Thema's** | *Vice City* (standaard, Miami Vice / GTA VI: neonroze, zonsondergang, synthwave-welkomstscherm met palmbomen), *Neon Nacht* (cyberpunk), *Ocean Drive* (licht) en *Darcula* (klassiek). Kiezen via *Instellingen*, *Beeld → Thema*, `Ctrl+Alt+T` of `suosstorm.exe --thema neon`. |
@@ -122,6 +125,8 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Volgende / vorige tab | `Alt+→` / `Alt+←`, `Ctrl+Tab` |
 | Project / structuur / terminal | `Alt+1` / `Alt+7` / `Alt+F12` |
 | Uitvoeren / stoppen | `Shift+F10` / `Ctrl+F2` |
+| Tests uitvoeren | `Ctrl+Shift+F10` |
+| HTTP-verzoek uitvoeren (in .http) | `Ctrl+Enter` |
 | Instellingen | `Ctrl+Alt+S` |
 | Alle sneltoetsen | `F1` |
 
@@ -142,7 +147,9 @@ src/
   cdp.rs        Node.js-debugger: Chrome DevTools Protocol via WebSocket
   fold.rs       code folding: inklapbare blokken per taal
   editorconfig.rs  .editorconfig lezen (inspringing, regeleinden, witruimte)
-  history.rs    lokale geschiedenis en regel-diff
+  history.rs    lokale geschiedenis en regel-diff (ook naast elkaar)
+  http.rs       .http-bestanden lezen en verzoeken uitvoeren via curl
+  testrun.rs    testframework herkennen, JUnit-XML en cargo-uitvoer lezen
   theme.rs      thema's (alle kleuren) en contrastcontrole
   deco.rs       decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
 build.rs        huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maakt het .ico
