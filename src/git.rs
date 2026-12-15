@@ -233,6 +233,238 @@ pub fn head_content(root: &Path, rel: &str) -> Option<String> {
     Some(s.replace("\r\n", "\n"))
 }
 
+// ───────────────────────────── Blame, log en stash ─────────────────────────────
+
+/// Annotatie van één regel (`git blame`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameLine {
+    /// volledige hash; allemaal nullen = nog niet vastgelegd
+    pub hash: String,
+    pub author: String,
+    /// Unix-tijd (seconden) van de auteur
+    pub time: i64,
+    pub summary: String,
+}
+
+impl BlameLine {
+    pub fn committed(&self) -> bool {
+        !self.hash.bytes().all(|b| b == b'0')
+    }
+    pub fn short(&self) -> &str {
+        &self.hash[..self.hash.len().min(7)]
+    }
+}
+
+/// Leest de uitvoer van `git blame --porcelain`: één `BlameLine` per regel, in volgorde.
+pub fn parse_blame(out: &str) -> Vec<BlameLine> {
+    use std::collections::HashMap;
+    let mut info: HashMap<String, (String, i64, String)> = HashMap::new();
+    let mut res = Vec::new();
+    let mut cur: Option<String> = None;
+    for line in out.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(_content) = line.strip_prefix('\t') {
+            if let Some(h) = cur.take() {
+                let (a, t, s) = info.get(&h).cloned().unwrap_or_default();
+                res.push(BlameLine { hash: h, author: a, time: t, summary: s });
+            }
+            continue;
+        }
+        let first = line.split(' ').next().unwrap_or("");
+        if first.len() == 40 && first.bytes().all(|b| b.is_ascii_hexdigit()) && cur.is_none() {
+            cur = Some(first.to_string());
+            info.entry(first.to_string()).or_default();
+            continue;
+        }
+        let Some(h) = &cur else { continue };
+        let e = info.entry(h.clone()).or_default();
+        if let Some(v) = line.strip_prefix("author ") {
+            e.0 = v.to_string();
+        } else if let Some(v) = line.strip_prefix("author-time ") {
+            e.1 = v.trim().parse().unwrap_or(0);
+        } else if let Some(v) = line.strip_prefix("summary ") {
+            e.2 = v.to_string();
+        }
+    }
+    res
+}
+
+/// Blame van een (eventueel nog niet opgeslagen) tekst. `text` gebruikt LF; met `crlf`
+/// wordt hij met CRLF aangeleverd zodat hij overeenkomt met wat in git staat.
+pub fn blame(root: &Path, rel: &str, text: &str, crlf: bool) -> Result<Vec<BlameLine>, String> {
+    let input = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
+    let out = run(root, &["blame", "--porcelain", "--contents", "-", "--", rel], Some(&input))?;
+    Ok(parse_blame(&out))
+}
+
+/// Eén commit in de log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub hash: String,
+    pub author: String,
+    pub time: i64,
+    pub subject: String,
+    /// branch- en tagnamen (`%D`)
+    pub refs: String,
+}
+
+impl Commit {
+    pub fn short(&self) -> &str {
+        &self.hash[..self.hash.len().min(7)]
+    }
+}
+
+const LOG_FMT: &str = "--format=%H%x1f%an%x1f%at%x1f%D%x1f%s%x1e";
+
+pub fn parse_log(out: &str) -> Vec<Commit> {
+    out.split('\x1e')
+        .filter_map(|rec| {
+            let rec = rec.trim_start_matches(['\n', '\r']);
+            let f: Vec<&str> = rec.split('\x1f').collect();
+            if f.len() < 5 || f[0].len() < 7 {
+                return None;
+            }
+            Some(Commit {
+                hash: f[0].to_string(),
+                author: f[1].to_string(),
+                time: f[2].trim().parse().unwrap_or(0),
+                refs: f[3].to_string(),
+                subject: f[4].trim_end().to_string(),
+            })
+        })
+        .collect()
+}
+
+/// De laatste `max` commits, eventueel alleen die een bestand raken (volgt hernoemingen).
+pub fn log(root: &Path, file: Option<&str>, max: usize) -> Result<Vec<Commit>, String> {
+    let n = format!("-n{max}");
+    let mut args = vec!["log", LOG_FMT, n.as_str()];
+    if let Some(f) = file {
+        args.extend(["--follow", "--", f]);
+    }
+    Ok(parse_log(&run(root, &args, None)?))
+}
+
+/// Een opgeslagen stash: `stash@{n}` en de omschrijving.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stash {
+    pub name: String,
+    pub message: String,
+}
+
+pub fn parse_stashes(out: &str) -> Vec<Stash> {
+    out.lines()
+        .filter_map(|l| {
+            let (n, m) = l.split_once('\x1f')?;
+            Some(Stash { name: n.to_string(), message: m.to_string() })
+        })
+        .collect()
+}
+
+pub fn stashes(root: &Path) -> Result<Vec<Stash>, String> {
+    Ok(parse_stashes(&run(root, &["stash", "list", "--format=%gd%x1f%s"], None)?))
+}
+
+/// Loopt er een merge, rebase of cherry-pick? Geeft een omschrijving en de opdracht om af te breken.
+pub fn operation(root: &Path) -> Option<(&'static str, &'static [&'static str])> {
+    let dir = run(root, &["rev-parse", "--git-dir"], None).ok()?;
+    let dir = root.join(dir.trim());
+    if dir.join("MERGE_HEAD").exists() {
+        Some(("Merge bezig", &["merge", "--abort"]))
+    } else if dir.join("rebase-merge").exists() || dir.join("rebase-apply").exists() {
+        Some(("Rebase bezig", &["rebase", "--abort"]))
+    } else if dir.join("CHERRY_PICK_HEAD").exists() {
+        Some(("Cherry-pick bezig", &["cherry-pick", "--abort"]))
+    } else {
+        None
+    }
+}
+
+// ───────────────────────────── Merge-conflicten ─────────────────────────────
+
+/// Een conflictblok in een bestand (regelnummers, 0-gebaseerd):
+/// `<<<<<<<` op `start`, eventueel `|||||||` op `base`, `=======` op `mid`, `>>>>>>>` op `end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub start: usize,
+    pub base: Option<usize>,
+    pub mid: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// eigen versie (HEAD)
+    Ours,
+    /// binnenkomende versie
+    Theirs,
+    /// beide, eigen versie eerst
+    Both,
+}
+
+fn marker(l: &str, c: char) -> bool {
+    let l = l.strip_suffix('\r').unwrap_or(l);
+    l.len() >= 7 && l.chars().take(7).all(|x| x == c) && (l.len() == 7 || l.as_bytes()[7] == b' ')
+}
+
+/// Alle volledige conflictblokken in `text`.
+pub fn conflicts(text: &str) -> Vec<Conflict> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut res = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if marker(lines[i], '<') {
+            let start = i;
+            let (mut base, mut mid) = (None, None);
+            let mut j = i + 1;
+            let mut done = None;
+            while j < lines.len() {
+                let l = lines[j];
+                if marker(l, '<') {
+                    break; // nieuw begin zonder einde: dit blok is onvolledig
+                } else if mid.is_none() && base.is_none() && marker(l, '|') {
+                    base = Some(j);
+                } else if mid.is_none() && l.strip_suffix('\r').unwrap_or(l) == "=======" {
+                    mid = Some(j);
+                } else if mid.is_some() && marker(l, '>') {
+                    done = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let (Some(m), Some(e)) = (mid, done) {
+                res.push(Conflict { start, base, mid: m, end: e });
+                i = e + 1;
+                continue;
+            }
+            i = j.max(i + 1);
+            continue;
+        }
+        i += 1;
+    }
+    res
+}
+
+/// Byte-bereik dat het conflict beslaat (inclusief de regeleinde van de laatste markering)
+/// en de vervangende tekst.
+pub fn resolve(text: &str, c: &Conflict, pick: Pick) -> (std::ops::Range<usize>, String) {
+    let mut starts = vec![0];
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            starts.push(i + 1);
+        }
+    }
+    let at = |l: usize| starts.get(l).copied().unwrap_or(text.len());
+    let ours = &text[at(c.start + 1)..at(c.base.unwrap_or(c.mid))];
+    let theirs = &text[at(c.mid + 1)..at(c.end)];
+    let new = match pick {
+        Pick::Ours => ours.to_string(),
+        Pick::Theirs => theirs.to_string(),
+        Pick::Both => format!("{ours}{theirs}"),
+    };
+    (at(c.start)..at(c.end + 1), new)
+}
+
 // ───────────────────────────── Regel-diff ─────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,6 +603,69 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
     }
 
     #[test]
+    fn blame_porcelain() {
+        let h1 = "a".repeat(40);
+        let z = "0".repeat(40);
+        let out = format!(
+            "{h1} 1 1 2\nauthor Jan\nauthor-mail <j@x>\nauthor-time 1700000000\nauthor-tz +0100\nsummary Eerste versie\nfilename a.txt\n\teen\n\
+{h1} 2 2\n\ttwee\n\
+{z} 3 3 1\nauthor Not Committed Yet\nauthor-time 1800000000\nsummary Version of a.txt from -\nfilename a.txt\n\tdrie\n"
+        );
+        let b = parse_blame(&out);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b[0].author, "Jan");
+        assert_eq!(b[1].summary, "Eerste versie");
+        assert_eq!(b[1].time, 1_700_000_000);
+        assert!(b[0].committed());
+        assert!(!b[2].committed());
+        assert_eq!(b[0].short(), "aaaaaaa");
+    }
+
+    #[test]
+    fn log_and_stash() {
+        let h = "b".repeat(40);
+        let out = format!("{h}\x1fAn\x1f1700000000\x1fHEAD -> main\x1fEen commit\x1e\n{h}\x1fBo\x1f5\x1f\x1fTwee\x1e\n");
+        let l = parse_log(&out);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].refs, "HEAD -> main");
+        assert_eq!(l[1].author, "Bo");
+        assert_eq!(l[1].subject, "Twee");
+        let s = parse_stashes("stash@{0}\x1fWIP on main: abc test\nstash@{1}\x1fOn main: werk\n");
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[1].name, "stash@{1}");
+        assert_eq!(s[1].message, "On main: werk");
+    }
+
+    #[test]
+    fn conflict_blocks() {
+        let t = "a\n<<<<<<< HEAD\nmijn\n=======\njouw\n>>>>>>> feature\nb\n<<<<<<< ours\nx\n||||||| base\no\n=======\ny\n>>>>>>> theirs\n";
+        let c = conflicts(t);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c[0], Conflict { start: 1, base: None, mid: 3, end: 5 });
+        assert_eq!(c[1], Conflict { start: 7, base: Some(9), mid: 11, end: 13 });
+        let apply = |p| {
+            let (r, n) = resolve(t, &c[0], p);
+            format!("{}{}{}", &t[..r.start], n, &t[r.end..])
+        };
+        assert!(apply(Pick::Ours).starts_with("a\nmijn\nb\n"));
+        assert!(apply(Pick::Theirs).starts_with("a\njouw\nb\n"));
+        assert!(apply(Pick::Both).starts_with("a\nmijn\njouw\nb\n"));
+        let (r, n) = resolve(t, &c[1], Pick::Ours);
+        assert_eq!(n, "x\n");
+        assert_eq!(&t[r.end..], "");
+        let (_, n) = resolve(t, &c[1], Pick::Theirs);
+        assert_eq!(n, "y\n");
+        // onvolledig of geen echte markering
+        assert!(conflicts("<<<<<<< a\nx\n=======\n").is_empty());
+        assert!(conflicts("<<<<<<<<<< te lang\n=======\n>>>>>>> b\n").is_empty());
+        // laatste regel zonder regeleinde
+        let t2 = "<<<<<<< a\nx\n=======\ny\n>>>>>>> b";
+        let c2 = conflicts(t2);
+        assert_eq!(c2.len(), 1);
+        assert_eq!(resolve(t2, &c2[0], Pick::Theirs), (0..t2.len(), "y\n".to_string()));
+    }
+
+    #[test]
     fn rel() {
         let root = Path::new(r"C:\p");
         assert_eq!(rel_path(root, Path::new(r"C:\p\src\a.rs")).as_deref(), Some("src/a.rs"));
@@ -397,6 +692,13 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
         assert_eq!(st.files.len(), 2);
         assert_eq!(head_content(&root, "a.txt").as_deref(), Some("een\ntwee\n"));
         assert_eq!(head_content(&root, "b.txt"), None);
+        let b = blame(&root, "a.txt", "een\n2\n", false).unwrap();
+        assert_eq!(b.len(), 2);
+        assert!(b[0].committed() && !b[1].committed());
+        assert_eq!(log(&root, Some("a.txt"), 10).unwrap()[0].subject, "eerste");
+        run(&root, &["stash", "push", "-m", "werk"], None).unwrap();
+        assert_eq!(stashes(&root).unwrap().len(), 1);
+        assert!(operation(&root).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
