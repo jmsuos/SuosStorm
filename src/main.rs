@@ -277,6 +277,11 @@ enum Action {
     ToggleBookmark,
     ShowBookmarks,
     ToggleTodo,
+    GitBlame,
+    GitLog,
+    GitFileHistory,
+    GitStash,
+    GitUnstash,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -299,6 +304,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ExpandSelection, Action::ShrinkSelection, Action::FindUsages, Action::GotoImplementation,
     Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
+    Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
 ];
 
 impl Action {
@@ -385,6 +391,11 @@ impl Action {
             Action::ToggleBookmark => "Bladwijzer aan/uit",
             Action::ShowBookmarks => "Bladwijzers…",
             Action::ToggleTodo => "TODO",
+            Action::GitBlame => "Git: annotaties (blame) aan/uit",
+            Action::GitLog => "Git: log",
+            Action::GitFileHistory => "Git: geschiedenis van dit bestand",
+            Action::GitStash => "Git: wijzigingen opzijzetten (stash)",
+            Action::GitUnstash => "Git: laatste stash terugzetten",
         }
     }
 
@@ -734,7 +745,7 @@ struct GitState {
     diff: Option<(String, String)>,
     diff_rx: Option<Receiver<(String, String)>>,
     busy: Option<(String, Receiver<GitResult>, bool)>,
-    status_rx: Option<Receiver<(Option<PathBuf>, Result<git::Status, String>)>>,
+    status_rx: Option<Receiver<(Option<PathBuf>, Result<git::Status, String>, GitOpState)>>,
     /// path_key → (HEAD-oid, inhoud in HEAD)
     head: HashMap<String, (String, Option<String>)>,
     head_req: HashSet<String>,
@@ -744,6 +755,49 @@ struct GitState {
     log: Vec<(String, bool)>,
     focus_msg: bool,
     branches: Vec<String>,
+    /// rechterhelft van het git-paneel
+    view: GitView,
+    commits: Vec<git::Commit>,
+    /// log alleen voor dit bestand (repo-relatief)
+    log_file: Option<String>,
+    log_rx: Option<Receiver<Result<Vec<git::Commit>, String>>>,
+    /// geselecteerde commit of stash en de bijbehorende `git show`
+    commit_sel: Option<String>,
+    show: Option<(String, String)>,
+    show_rx: Option<Receiver<(String, String)>>,
+    stashes: Vec<git::Stash>,
+    stash_rx: Option<Receiver<Result<Vec<git::Stash>, String>>>,
+    stash_msg: String,
+    /// lopende merge/rebase/cherry-pick: (omschrijving, opdracht om af te breken)
+    op: GitOpState,
+}
+
+type GitOpState = Option<(&'static str, &'static [&'static str])>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum GitView {
+    #[default]
+    Changes,
+    Log,
+    Stash,
+}
+
+/// Actie uit de conflictbalk boven de editor.
+enum ConflictAct {
+    Goto(usize),
+    Pick(git::Conflict, git::Pick),
+    Resolved,
+}
+
+/// Voert `f` uit op een achtergrondthread en hertekent als het klaar is.
+fn bg<T: Send + 'static>(ctx: &egui::Context, f: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (tx, rx) = channel();
+    let c = ctx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+        c.request_repaint();
+    });
+    rx
 }
 
 enum Dialog {
@@ -759,6 +813,8 @@ enum Dialog {
     Shortcuts,
     About,
     GitRollback { files: Vec<git::FileStatus> },
+    /// Bevestiging voor een git-opdracht die niet ongedaan kan worden (titel, tekst, knop, opdrachten)
+    GitConfirm { title: String, text: String, button: String, cmds: Vec<Vec<String>> },
     NewBranch { name: String, focus: bool },
     /// Lokale geschiedenis van tab `uid`: versies (nieuwste eerst), selectie, geladen versie
     History { uid: u64, list: Vec<(u64, PathBuf)>, sel: usize, old: Option<(usize, String)> },
@@ -845,6 +901,12 @@ struct SuosStorm {
     lsp_comp: Option<LspComp>,
     hover: Hover,
     git: GitState,
+    /// tabs (uid) met annotaties aan, en de annotaties per tab: (rev, regels)
+    blame_on: HashSet<u64>,
+    blame: HashMap<u64, (u64, Arc<Vec<git::BlameLine>>)>,
+    blame_rx: Option<Receiver<(u64, u64, Result<Vec<git::BlameLine>, String>)>>,
+    /// (uid, rev, tijdstip) van de laatste wijziging, om pas na even niet typen te annoteren
+    blame_wait: (u64, u64, f64),
     dbg: debug::Debugger,
     dbg_eval: String,
     /// uitgeklapte variabelen (fullname)
@@ -1373,6 +1435,10 @@ impl SuosStorm {
             lsp_comp: None,
             hover: Hover::default(),
             git: GitState::default(),
+            blame_on: HashSet::new(),
+            blame: HashMap::new(),
+            blame_rx: None,
+            blame_wait: (0, 0, 0.0),
             dbg: debug::Debugger::new(Self::repaint_fn(&cc.egui_ctx)),
             dbg_eval: String::new(),
             dbg_open: HashSet::new(),
@@ -1869,6 +1935,41 @@ impl SuosStorm {
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::ShowBookmarks => self.open_palette("*"),
             Action::ToggleTodo => self.toggle_bottom(Bottom::Todo),
+            Action::GitBlame => self.toggle_blame(),
+            Action::GitLog => {
+                self.git.log_file = None;
+                self.open_git_view(ctx, GitView::Log);
+            }
+            Action::GitFileHistory => {
+                let rel = match (&self.git.root, self.tabs.get(self.active).and_then(|t| t.path.clone())) {
+                    (Some(r), Some(p)) => git::rel_path(r, &p),
+                    _ => None,
+                };
+                match rel {
+                    Some(r) => {
+                        self.git.log_file = Some(r);
+                        self.open_git_view(ctx, GitView::Log);
+                    }
+                    None => self.set_status("Dit bestand staat niet in een git-repository", true),
+                }
+            }
+            Action::GitStash => {
+                if self.save_all() {
+                    let msg = self.git.stash_msg.trim().to_string();
+                    let mut c: Vec<String> = vec!["stash".into(), "push".into(), "--include-untracked".into()];
+                    if !msg.is_empty() {
+                        c.extend(["-m".to_string(), msg]);
+                    }
+                    self.git.stash_msg.clear();
+                    self.git_op(ctx, "Stash", vec![c], None, true);
+                    self.git.view = GitView::Stash;
+                }
+            }
+            Action::GitUnstash => {
+                if self.save_all() {
+                    self.git_op(ctx, "Stash terugzetten", vec![vec!["stash".into(), "pop".into()]], None, true);
+                }
+            }
             Action::DeleteLine => self.editor_op(ctx, Op::DeleteLine),
             Action::ToggleComment => self.editor_op(ctx, Op::Comment),
             Action::Complete => self.open_completion(ctx),
@@ -3210,7 +3311,8 @@ impl SuosStorm {
                 Some(r) => git::status(r),
                 None => Err(String::new()),
             };
-            let _ = tx.send((repo, res));
+            let op = repo.as_deref().and_then(git::operation);
+            let _ = tx.send((repo, res, op));
             rp();
         });
         self.git.status_rx = Some(rx);
@@ -3219,8 +3321,9 @@ impl SuosStorm {
 
     fn poll_git(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.git.status_rx {
-            if let Ok((repo, res)) = rx.try_recv() {
+            if let Ok((repo, res, op)) = rx.try_recv() {
                 self.git.status_rx = None;
+                self.git.op = op;
                 self.git.checked_root = true;
                 let repo_changed = self.git.root != repo;
                 self.git.root = repo.clone();
@@ -3233,6 +3336,8 @@ impl SuosStorm {
                             .collect();
                         if st.oid != self.git.status.oid || repo_changed {
                             self.git.branches = git::branches(&r);
+                            // andere HEAD: annotaties opnieuw ophalen
+                            self.blame.clear();
                         }
                         self.git.status = st;
                     }
@@ -3252,6 +3357,32 @@ impl SuosStorm {
             if let Ok(d) = rx.try_recv() {
                 self.git.diff = Some(d);
                 self.git.diff_rx = None;
+            }
+        }
+        if let Some(rx) = &self.git.log_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.git.log_rx = None;
+                match res {
+                    Ok(c) => self.git.commits = c,
+                    Err(e) => {
+                        self.git.commits.clear();
+                        self.git.log.push((format!("Log: mislukt\n{e}"), true));
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.git.stash_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.git.stash_rx = None;
+                self.git.stashes = res.unwrap_or_default();
+            }
+        }
+        if let Some(rx) = &self.git.show_rx {
+            if let Ok(d) = rx.try_recv() {
+                self.git.show_rx = None;
+                if self.git.commit_sel.as_deref() == Some(d.0.as_str()) {
+                    self.git.show = Some(d);
+                }
             }
         }
         if let Some(rx) = &self.git.head_rx {
@@ -3293,12 +3424,134 @@ impl SuosStorm {
             self.git.checked_root = label != "Init" && self.git.checked_root;
             self.git.diff = None;
             self.git_refresh(ctx);
+            self.blame.clear();
+            match self.git.view {
+                GitView::Log => self.git_load_log(ctx),
+                GitView::Stash => self.git_load_stashes(ctx),
+                GitView::Changes => {}
+            }
         }
         // Automatisch vernieuwen
         let stale = self.git.refreshed.map(|t| t.elapsed() > Duration::from_secs(5)).unwrap_or(true);
         if stale && self.root.is_some() && self.git.busy.is_none() {
             self.git_refresh(ctx);
         }
+    }
+
+    fn open_git_view(&mut self, ctx: &egui::Context, view: GitView) {
+        if self.git.root.is_none() {
+            self.set_status("Geen git-repository", true);
+            return;
+        }
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Git;
+        self.git.view = view;
+        self.git.commit_sel = None;
+        self.git.show = None;
+        match view {
+            GitView::Log => self.git_load_log(ctx),
+            GitView::Stash => self.git_load_stashes(ctx),
+            GitView::Changes => {}
+        }
+    }
+
+    fn git_load_log(&mut self, ctx: &egui::Context) {
+        let Some(root) = self.git.root.clone() else { return };
+        let f = self.git.log_file.clone();
+        self.git.log_rx = Some(bg(ctx, move || git::log(&root, f.as_deref(), 500)));
+    }
+
+    fn git_load_stashes(&mut self, ctx: &egui::Context) {
+        let Some(root) = self.git.root.clone() else { return };
+        self.git.stash_rx = Some(bg(ctx, move || git::stashes(&root)));
+    }
+
+    /// Toont een commit (hash) of stash (`stash@{n}`) rechts in het git-paneel.
+    fn git_show(&mut self, ctx: &egui::Context, what: String) {
+        let Some(root) = self.git.root.clone() else { return };
+        self.git.commit_sel = Some(what.clone());
+        self.git.show = None;
+        let file = self.git.log_file.clone();
+        self.git.show_rx = Some(bg(ctx, move || {
+            let res = if what.starts_with("stash@") {
+                git::run(&root, &["stash", "show", "-p", "--stat", "--no-color", &what], None)
+            } else {
+                let mut a = vec!["show", "--stat", "--patch", "--no-color", "--format=commit %H%nAuteur: %an <%ae>%nDatum:  %ad%n%n%B", what.as_str()];
+                if let Some(f) = &file {
+                    a.extend(["--", f.as_str()]);
+                }
+                git::run(&root, &a, None)
+            };
+            let d = match res {
+                Ok(s) | Err(s) => s,
+            };
+            (what, d)
+        }));
+    }
+
+    /// Annotaties (git blame) voor de actieve tab aan- of uitzetten.
+    fn toggle_blame(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let uid = t.uid;
+        if self.blame_on.remove(&uid) {
+            self.blame.remove(&uid);
+            return;
+        }
+        if t.path.is_none() || self.git.root.is_none() {
+            self.set_status("Annotaties zijn alleen beschikbaar voor bestanden in een git-repository", true);
+            return;
+        }
+        self.blame_on.insert(uid);
+    }
+
+    /// Haalt annotaties op voor de actieve tab als die aanstaan en verouderd zijn.
+    fn update_blame(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.blame_rx {
+            if let Ok((uid, rev, res)) = rx.try_recv() {
+                self.blame_rx = None;
+                match res {
+                    Ok(v) => {
+                        if self.blame_on.contains(&uid) {
+                            self.blame.insert(uid, (rev, Arc::new(v)));
+                        }
+                    }
+                    Err(e) => {
+                        self.blame_on.remove(&uid);
+                        self.blame.remove(&uid);
+                        let first = e.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                        self.set_status(format!("Annotaties niet beschikbaar: {first}"), true);
+                    }
+                }
+            }
+        }
+        if self.blame_rx.is_some() {
+            return;
+        }
+        let Some(t) = self.tabs.get(self.active) else { return };
+        if !self.blame_on.contains(&t.uid) || self.blame.get(&t.uid).map(|b| b.0) == Some(t.rev) {
+            return;
+        }
+        // pas annoteren als er even niet getypt is (behalve de eerste keer)
+        let now = ctx.input(|i| i.time);
+        if self.blame.contains_key(&t.uid) {
+            if (self.blame_wait.0, self.blame_wait.1) != (t.uid, t.rev) {
+                self.blame_wait = (t.uid, t.rev, now);
+                ctx.request_repaint_after(Duration::from_millis(600));
+                return;
+            }
+            if now - self.blame_wait.2 < 0.5 {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+        }
+        let (Some(root), Some(path)) = (self.git.root.clone(), t.path.clone()) else { return };
+        let Some(rel) = git::rel_path(&root, &path) else {
+            self.blame_on.remove(&t.uid);
+            self.set_status("Dit bestand staat niet in de git-repository", true);
+            return;
+        };
+        let (uid, rev, text, crlf) = (t.uid, t.rev, t.text.clone(), t.crlf);
+        self.blame_rx = Some(bg(ctx, move || (uid, rev, git::blame(&root, &rel, &text, crlf))));
     }
 
     /// Voert git-opdrachten na elkaar uit op de achtergrond.
@@ -4774,6 +5027,13 @@ impl SuosStorm {
                                 Some(Action::GitNewBranch),
                                 Some(Action::GitRefresh),
                                 None,
+                                Some(Action::GitLog),
+                                Some(Action::GitFileHistory),
+                                Some(Action::GitBlame),
+                                None,
+                                Some(Action::GitStash),
+                                Some(Action::GitUnstash),
+                                None,
                                 Some(Action::GitInit),
                             ],
                         );
@@ -5545,6 +5805,12 @@ impl SuosStorm {
         let mut open: Option<PathBuf> = None;
         let mut rollback: Option<Vec<git::FileStatus>> = None;
         let mut do_commit: Option<bool> = None;
+        // (titel, tekst, opdracht) voor een bevestigingsvenster
+        let mut confirm: Option<(String, String, Vec<String>)> = None;
+        // direct uit te voeren git-opdrachten (label, opdrachten)
+        let mut run_git: Option<(String, Vec<Vec<String>>)> = None;
+        let mut view_to: Option<GitView> = None;
+        let mut show_what: Option<String> = None;
         let repo = self.git.root.clone().unwrap();
         let files = self.git.status.files.clone();
         let busy = self.git.busy.as_ref().map(|b| b.0.clone());
@@ -5568,6 +5834,16 @@ impl SuosStorm {
                     }
                     if st.behind > 0 {
                         ui.label(RichText::new(format!("↓{}", st.behind)).color(th().warn)).on_hover_text("Commits om te pullen");
+                    }
+                    if let Some((what, abort)) = self.git.op {
+                        ui.label(RichText::new(format!("⚠ {what}")).color(th().git_conflict));
+                        if busy.is_none() && ui.small_button("Afbreken…").clicked() {
+                            confirm = Some((
+                                format!("{what}: afbreken"),
+                                format!("git {} zet alle bestanden terug naar de toestand van vóór de bewerking.", abort.join(" ")),
+                                abort.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                            ));
+                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(4.0);
@@ -5653,6 +5929,33 @@ impl SuosStorm {
                                     diff_for = Some(f.clone());
                                     ui.close_menu();
                                 }
+                                if f.change != git::Change::Untracked && f.change != git::Change::Added && ui.button("Geschiedenis").clicked() {
+                                    self.git.log_file = Some(f.path.clone());
+                                    view_to = Some(GitView::Log);
+                                    ui.close_menu();
+                                }
+                                if f.change == git::Change::Conflict {
+                                    ui.separator();
+                                    let p = f.path.clone();
+                                    if ui.button("Eigen versie gebruiken (ours)").clicked() {
+                                        run_git = Some(("Conflict: eigen versie".into(), vec![
+                                            vec!["checkout".into(), "--ours".into(), "--".into(), p.clone()],
+                                            vec!["add".into(), "--".into(), p.clone()],
+                                        ]));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Binnenkomende versie gebruiken (theirs)").clicked() {
+                                        run_git = Some(("Conflict: binnenkomende versie".into(), vec![
+                                            vec!["checkout".into(), "--theirs".into(), "--".into(), p.clone()],
+                                            vec!["add".into(), "--".into(), p.clone()],
+                                        ]));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Markeren als opgelost").clicked() {
+                                        run_git = Some(("Conflict opgelost".into(), vec![vec!["add".into(), "--".into(), p.clone()]]));
+                                        ui.close_menu();
+                                    }
+                                }
                                 ui.separator();
                                 if ui.button("Wijzigingen terugdraaien…").clicked() {
                                     rollback = Some(vec![f.clone()]);
@@ -5690,36 +5993,30 @@ impl SuosStorm {
                 });
             });
             ui.separator();
-            // ── rechts: diff of log
+            // ── rechts: verschillen, log of stashes
             ui.vertical(|ui| {
-                ui.add_space(4.0);
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    for (v, name) in [(GitView::Changes, "Verschillen"), (GitView::Log, "Log"), (GitView::Stash, "Stash")] {
+                        if ui.selectable_label(self.git.view == v, name).clicked() && self.git.view != v {
+                            if v == GitView::Log {
+                                self.git.log_file = None;
+                            }
+                            view_to = Some(v);
+                        }
+                    }
+                });
+                ui.separator();
                 let font = FontId::monospace((self.persist.font_size - 1.5).max(9.0));
+                if self.git.view != GitView::Changes {
+                    self.git_history_ui(ui, &font, &busy, &mut show_what, &mut run_git, &mut confirm, &mut view_to);
+                    return;
+                }
                 egui::ScrollArea::both().id_source("git_diff").auto_shrink([false, false]).show(ui, |ui| {
                     if let Some((p, d)) = &self.git.diff {
                         ui.label(RichText::new(p).strong().color(th().heading));
                         ui.add_space(2.0);
-                        let mut job = LayoutJob::default();
-                        for line in d.lines().take(5000) {
-                            let col = if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
-                                th().text_dim
-                            } else if line.starts_with('+') {
-                                th().git_added
-                            } else if line.starts_with('-') {
-                                th().git_untracked
-                            } else if line.starts_with("@@") {
-                                th().info
-                            } else {
-                                th().text
-                            };
-                            let bg = if line.starts_with('+') && !line.starts_with("+++") {
-                                th().diff_add_bg
-                            } else if line.starts_with('-') && !line.starts_with("---") {
-                                th().diff_del_bg
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            job.append(&format!("{line}\n"), 0.0, TextFormat { font_id: font.clone(), color: col, background: bg, ..Default::default() });
-                        }
+                        let job = diff_job(d, &font);
                         if d.trim().is_empty() {
                             ui.label(RichText::new("Geen verschillen (bijv. alleen regeleinden of rechten).").color(th().text_dim));
                         } else {
@@ -5757,6 +6054,160 @@ impl SuosStorm {
         if let Some(push) = do_commit {
             self.git_commit(&ctx, push);
         }
+        if let Some((title, text, cmd)) = confirm {
+            self.dialog = Some(Dialog::GitConfirm { title, text, button: "Doorgaan".into(), cmds: vec![cmd] });
+        }
+        if let Some((label, cmds)) = run_git {
+            if self.save_all() {
+                self.git_op(&ctx, &label, cmds, None, true);
+            }
+        }
+        if let Some(v) = view_to {
+            self.open_git_view(&ctx, v);
+        }
+        if let Some(w) = show_what {
+            if self.git.commit_sel.as_deref() == Some(w.as_str()) {
+                self.git.commit_sel = None;
+                self.git.show = None;
+            } else {
+                self.git_show(&ctx, w);
+            }
+        }
+    }
+
+    /// Log- of stashweergave in het git-paneel: lijst links, inhoud van de selectie rechts.
+    #[allow(clippy::too_many_arguments)]
+    fn git_history_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        font: &FontId,
+        busy: &Option<String>,
+        show_what: &mut Option<String>,
+        run_git: &mut Option<(String, Vec<Vec<String>>)>,
+        confirm: &mut Option<(String, String, Vec<String>)>,
+        view_to: &mut Option<GitView>,
+    ) {
+        let avail = ui.available_size();
+        let list_w = (avail.x * 0.45).clamp(220.0, 520.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(list_w, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(list_w);
+                if self.git.view == GitView::Log {
+                    ui.horizontal(|ui| {
+                        match &self.git.log_file {
+                            Some(f) => {
+                                ui.label(RichText::new(format!("Geschiedenis van {f}")).color(th().heading));
+                                if ui.small_button("✕").on_hover_text("Hele project tonen").clicked() {
+                                    self.git.log_file = None;
+                                    *view_to = Some(GitView::Log);
+                                }
+                            }
+                            None => {
+                                ui.label(RichText::new(format!("{} commits", self.git.commits.len())).color(th().text_dim));
+                            }
+                        }
+                        if self.git.log_rx.is_some() {
+                            ui.spinner();
+                        }
+                    });
+                    let commits = self.git.commits.clone();
+                    egui::ScrollArea::vertical().id_source("git_log").auto_shrink([false, false]).show_rows(ui, 20.0, commits.len(), |ui, range| {
+                        for c in &commits[range] {
+                            let sel = self.git.commit_sel.as_deref() == Some(c.hash.as_str());
+                            ui.horizontal(|ui| {
+                                ui.set_height(20.0);
+                                ui.label(RichText::new(c.short()).monospace().color(th().text_dim));
+                                let mut t = RichText::new(&c.subject).color(th().text);
+                                if sel {
+                                    t = t.strong().color(th().accent);
+                                }
+                                let r = ui.add(egui::Label::new(t).truncate().sense(Sense::click()));
+                                let date = utc_time(c.time.max(0) as u64 * 1000);
+                                let r = r.on_hover_text(format!("{}\n{} — {}{}", c.hash, c.author, date, if c.refs.is_empty() { String::new() } else { format!("\n{}", c.refs) }));
+                                if r.clicked() {
+                                    *show_what = Some(c.hash.clone());
+                                }
+                                r.context_menu(|ui| {
+                                    if ui.button("Hash kopiëren").clicked() {
+                                        ui.ctx().copy_text(c.hash.clone());
+                                        ui.close_menu();
+                                    }
+                                    if busy.is_none() && ui.button("Uitchecken (losse HEAD)").clicked() {
+                                        *run_git = Some(("Uitchecken".into(), vec![vec!["checkout".into(), c.hash.clone()]]));
+                                        ui.close_menu();
+                                    }
+                                    if busy.is_none() && ui.button("Commit terugdraaien (revert)").clicked() {
+                                        *run_git = Some(("Revert".into(), vec![vec!["revert".into(), "--no-edit".into(), c.hash.clone()]]));
+                                        ui.close_menu();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.git.stash_msg).hint_text("Omschrijving (optioneel)").desired_width(list_w - 110.0));
+                        if ui.add_enabled(busy.is_none(), egui::Button::new("Stash maken")).on_hover_text("Alle wijzigingen opzijzetten, ook nieuwe bestanden").clicked() {
+                            self.pending.push(Action::GitStash);
+                        }
+                    });
+                    if self.git.stash_rx.is_some() {
+                        ui.spinner();
+                    } else if self.git.stashes.is_empty() {
+                        ui.label(RichText::new("Geen stashes.").color(th().text_dim));
+                    }
+                    let stashes = self.git.stashes.clone();
+                    egui::ScrollArea::vertical().id_source("git_stash").auto_shrink([false, false]).show(ui, |ui| {
+                        for st in &stashes {
+                            let sel = self.git.commit_sel.as_deref() == Some(st.name.as_str());
+                            ui.horizontal(|ui| {
+                                let mut t = RichText::new(format!("{}  {}", st.name, st.message)).color(th().text);
+                                if sel {
+                                    t = t.strong().color(th().accent);
+                                }
+                                if ui.add(egui::Label::new(t).truncate().sense(Sense::click())).clicked() {
+                                    *show_what = Some(st.name.clone());
+                                }
+                            });
+                            if sel {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(12.0);
+                                    let en = busy.is_none();
+                                    if ui.add_enabled(en, egui::Button::new("Toepassen").small()).on_hover_text("Wijzigingen terugzetten en de stash bewaren").clicked() {
+                                        *run_git = Some(("Stash toepassen".into(), vec![vec!["stash".into(), "apply".into(), st.name.clone()]]));
+                                    }
+                                    if ui.add_enabled(en, egui::Button::new("Terugzetten en verwijderen").small()).on_hover_text("git stash pop").clicked() {
+                                        *run_git = Some(("Stash terugzetten".into(), vec![vec!["stash".into(), "pop".into(), st.name.clone()]]));
+                                    }
+                                    if ui.add_enabled(en, egui::Button::new("Verwijderen…").small()).clicked() {
+                                        *confirm = Some((
+                                            "Stash verwijderen".into(),
+                                            format!("{} ({}) wordt definitief verwijderd.", st.name, st.message),
+                                            vec!["stash".into(), "drop".into(), st.name.clone()],
+                                        ));
+                                    }
+                                });
+                            }
+                        }
+                    });
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::both().id_source("git_show").auto_shrink([false, false]).show(ui, |ui| {
+                match &self.git.show {
+                    Some((_, d)) => {
+                        ui.label(diff_job(d, font));
+                    }
+                    None if self.git.show_rx.is_some() => {
+                        ui.spinner();
+                    }
+                    None => {
+                        let hint = if self.git.view == GitView::Log { "Klik op een commit om de wijzigingen te zien." } else { "Klik op een stash om de inhoud te zien." };
+                        ui.label(RichText::new(hint).color(th().text_dim));
+                    }
+                }
+            });
+        });
     }
 
     fn terminal_ui(&mut self, ui: &mut egui::Ui) {
@@ -6456,6 +6907,35 @@ impl SuosStorm {
             .filter(|h| h.0 == self.tabs[idx].uid && h.1 == self.tabs[idx].rev)
             .map(|h| h.2.clone())
             .unwrap_or_default();
+        // Git-annotaties (blame)
+        let blame_data: Option<Arc<Vec<git::BlameLine>>> = if self.blame_on.contains(&self.tabs[idx].uid) {
+            self.blame.get(&self.tabs[idx].uid).map(|b| b.1.clone())
+        } else {
+            None
+        };
+        let blame_w = if blame_data.is_some() { (cw * 26.0).round() + 8.0 } else { 0.0 };
+        let mut blame_click: Option<String> = None;
+        let mut gutter_hover: Option<Pos2> = None;
+        // Merge-conflicten
+        let conflicts: Vec<git::Conflict> = {
+            let t = &self.tabs[idx].text;
+            if t.len() < 3_000_000 && t.contains("<<<<<<<") {
+                git::conflicts(t)
+            } else {
+                Vec::new()
+            }
+        };
+        let conflict_status = self.tabs[idx]
+            .path
+            .as_deref()
+            .map(|p| self.git.by_path.get(&git::path_key(p)) == Some(&git::Change::Conflict))
+            .unwrap_or(false);
+        let conflict_line = {
+            let t = &self.tabs[idx];
+            let cur = get_sel(&ctx, t.editor_id()).unwrap_or(t.sel).1;
+            edit::line_col(&t.text, cur).0
+        };
+        let mut conflict_act: Option<ConflictAct> = None;
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -6467,7 +6947,7 @@ impl SuosStorm {
         }
         let lines = edit::line_count(&tab.text);
         let digits = lines.to_string().len().max(3);
-        let gutter_w = digits as f32 * cw + 52.0;
+        let gutter_w = digits as f32 * cw + 52.0 + blame_w;
         let lang = if tab.text.len() > 3_000_000 { Lang::Plain } else { tab.lang };
         let read_only = tab.read_only;
         let ro_owned = if read_only { tab.text.clone() } else { String::new() };
@@ -6493,6 +6973,9 @@ impl SuosStorm {
         let mut caret: Option<Pos2> = None;
         let mut new_sel: Option<(usize, usize)> = None;
 
+        if !conflicts.is_empty() || conflict_status {
+            conflict_act = conflict_bar(ui, &conflicts, conflict_line);
+        }
         egui::ScrollArea::both()
             .id_source(("editor_scroll", uid))
             .auto_shrink([false, false])
@@ -6511,6 +6994,7 @@ impl SuosStorm {
                     if gresp.clicked() {
                         gutter_click = gresp.interact_pointer_pos();
                     }
+                    gutter_hover = gresp.hover_pos();
                     if gresp.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
@@ -6589,6 +7073,9 @@ impl SuosStorm {
                             .or_else(|| (ry >= 0.0).then(|| galley.rows.len().saturating_sub(1)));
                         let fold_zone = cp.x >= clip.left() + gutter_w - 24.0;
                         match line {
+                            Some(l) if cp.x < clip.left() + blame_w => {
+                                blame_click = blame_data.as_ref().and_then(|b| b.get(l)).filter(|b| b.committed()).map(|b| b.hash.clone());
+                            }
                             Some(l) if fold_zone && fold_starts.contains_key(&l) => toggle_fold = Some(l),
                             Some(_) if fold_zone => {}
                             other => toggle_bp = other,
@@ -6714,6 +7201,12 @@ impl SuosStorm {
                         Stroke::new(1.0_f32, th().separator),
                     );
                     let gfont = FontId::monospace((font.size - 1.0).max(8.0));
+                    let bfont = FontId::monospace((font.size - 2.0).max(8.0));
+                    // linkerrand van het deel na de annotaties
+                    let gl = gutter.left() + blame_w;
+                    if blame_w > 0.0 {
+                        painter.line_segment([pos2(gl - 3.0, gutter.top()), pos2(gl - 3.0, gutter.bottom())], Stroke::new(1.0_f32, th().separator));
+                    }
                     for (i, row) in galley.rows.iter().enumerate() {
                         let y = gpos.y + row.rect.min.y;
                         if y > clip.bottom() {
@@ -6744,16 +7237,30 @@ impl SuosStorm {
                             _ => th().gutter_text,
                         };
                         let cy = y + row.rect.height() / 2.0;
+                        if let Some(b) = blame_data.as_ref().and_then(|v| v.get(i)) {
+                            // alleen tonen waar een andere commit begint
+                            let same = i > 0 && blame_data.as_ref().and_then(|v| v.get(i - 1)).map(|p| p.hash == b.hash).unwrap_or(false);
+                            if !same {
+                                let (txt, c) = if b.committed() {
+                                    let d = utc_time(b.time.max(0) as u64 * 1000);
+                                    (format!("{} {} {}", &d[..10], b.short(), b.author), th().gutter_text)
+                                } else {
+                                    ("niet vastgelegd".to_string(), th().git_modified)
+                                };
+                                let clip_r = Rect::from_min_max(pos2(gutter.left(), y), pos2(gl - 6.0, y + row.rect.height()));
+                                painter.with_clip_rect(clip_r).text(pos2(gutter.left() + 4.0, cy), Align2::LEFT_CENTER, txt, bfont.clone(), c);
+                            }
+                        }
                         if bp_lines.contains(&i) {
-                            painter.circle_filled(pos2(gutter.left() + 10.0, cy), 5.5, th().breakpoint);
+                            painter.circle_filled(pos2(gl + 10.0, cy), 5.5, th().breakpoint);
                         }
                         if bk_lines.contains(&i) {
-                            let r = Rect::from_min_max(pos2(gutter.left() + 1.0, y + 1.0), pos2(gutter.left() + 4.0, y + row.rect.height() - 1.0));
+                            let r = Rect::from_min_max(pos2(gl + 1.0, y + 1.0), pos2(gl + 4.0, y + row.rect.height() - 1.0));
                             painter.rect_filled(r, 1.0, th().accent2);
                         }
                         if let Some((el, top)) = exec_line {
                             if el == i {
-                                let x = gutter.left() + 5.0;
+                                let x = gl + 5.0;
                                 let c = if top { th().exec_arrow } else { th().text_dim };
                                 painter.add(Shape::convex_polygon(
                                     vec![pos2(x, cy - 5.0), pos2(x + 6.0, cy - 5.0), pos2(x + 11.0, cy), pos2(x + 6.0, cy + 5.0), pos2(x, cy + 5.0)],
@@ -6781,6 +7288,13 @@ impl SuosStorm {
                             }
                             None => {}
                         }
+                        if conflicts.iter().any(|c| i >= c.start && i <= c.end) {
+                            painter.rect_filled(
+                                Rect::from_min_size(pos2(gutter.right() - 5.0, y), vec2(3.0, row.rect.height())),
+                                0.0,
+                                th().git_conflict,
+                            );
+                        }
                         painter.text(
                             pos2(gutter.right() - 26.0, y + row.rect.height() / 2.0),
                             Align2::RIGHT_CENTER,
@@ -6788,6 +7302,25 @@ impl SuosStorm {
                             gfont.clone(),
                             col,
                         );
+                    }
+
+                    // tooltip bij de annotaties
+                    if let (Some(hp), Some(bd)) = (gutter_hover, blame_data.as_ref()) {
+                        if hp.x < clip.left() + blame_w {
+                            let ry = hp.y - gpos.y;
+                            let l = galley.rows.iter().position(|r| ry >= r.rect.min.y && ry < r.rect.max.y);
+                            if let Some(b) = l.and_then(|l| bd.get(l)) {
+                                egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("blame_tip"), |ui| {
+                                    if b.committed() {
+                                        ui.label(RichText::new(&b.summary).strong());
+                                        ui.label(format!("{} — {}", b.author, utc_time(b.time.max(0) as u64 * 1000)));
+                                        ui.label(RichText::new(format!("{}  (klik om de commit te tonen)", b.short())).small().color(th().text_dim));
+                                    } else {
+                                        ui.label("Deze regel is nog niet vastgelegd.");
+                                    }
+                                });
+                            }
+                        }
                     }
 
                     if let Some(l) = scroll_line.take() {
@@ -6813,6 +7346,44 @@ impl SuosStorm {
                 *sel = (c, c);
                 set_sel(&ctx, id, c, c);
             }
+        }
+
+        if let Some(h) = blame_click {
+            self.git.log_file = None;
+            self.open_git_view(&ctx, GitView::Log);
+            self.git_show(&ctx, h);
+        }
+        match conflict_act {
+            Some(ConflictAct::Goto(l)) => {
+                let t = &mut self.tabs[idx];
+                let ci = edit::char_of_line_col(&t.text, l, 0);
+                t.pending_sel = Some((ci, ci));
+                t.scroll_line = Some(l);
+                self.focus_editor = true;
+            }
+            Some(ConflictAct::Pick(c, pick)) => {
+                let t = &mut self.tabs[idx];
+                let (r, new) = git::resolve(&t.text, &c, pick);
+                t.text.replace_range(r.clone(), &new);
+                t.dirty = true;
+                t.rev += 1;
+                let ci = edit::char_at(&t.text, r.start);
+                t.sel = (ci, ci);
+                t.pending_sel = Some((ci, ci));
+                self.focus_editor = true;
+            }
+            Some(ConflictAct::Resolved) => {
+                if self.save_tab(idx, false) {
+                    let rel = match (&self.git.root, &self.tabs[idx].path) {
+                        (Some(r), Some(p)) => git::rel_path(r, p),
+                        _ => None,
+                    };
+                    if let Some(rel) = rel {
+                        self.git_op(&ctx, "Conflict opgelost", vec![vec!["add".into(), "--".into(), rel]], None, false);
+                    }
+                }
+            }
+            None => {}
         }
 
         // Code folding: pijltje aangeklikt, of cursor in een verborgen blok → uitklappen
@@ -7593,6 +8164,29 @@ impl SuosStorm {
                     }
                 }
             }
+            Dialog::GitConfirm { title, text, button, cmds } => {
+                let mut go = false;
+                win(title.as_str()).show(ctx, |ui| {
+                    ui.label(text.as_str());
+                    ui.label(RichText::new("Dit kan niet ongedaan worden gemaakt.").small().color(th().text_dim));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new(button.as_str()).color(th().err)).clicked() {
+                            go = true;
+                        }
+                        if ui.button("Annuleren").clicked() {
+                            keep = false;
+                        }
+                    });
+                });
+                if go {
+                    keep = false;
+                    let (t, c) = (title.clone(), std::mem::take(cmds));
+                    if self.save_all() {
+                        self.git_op(ctx, &t, c, None, true);
+                    }
+                }
+            }
             Dialog::NewBranch { name, focus } => {
                 let mut create = false;
                 win("Nieuwe branch").show(ctx, |ui| {
@@ -7995,6 +8589,84 @@ fn local_rename(text: &mut String, lang: Lang, old: &str, new: &str) -> usize {
 
 /// Schrijft tekst (intern LF) terug met de oorspronkelijke regeleinden en BOM.
 /// Lijst met zoekresultaten (pad:regel + tekst). Geeft het aangeklikte resultaat terug.
+/// Balk boven de editor bij merge-conflicten in het bestand. `cl` = regel van de cursor.
+fn conflict_bar(ui: &mut egui::Ui, conflicts: &[git::Conflict], cl: usize) -> Option<ConflictAct> {
+    let mut act = None;
+    egui::Frame::none().fill(th().panel_dark).inner_margin(Margin::symmetric(8.0, 3.0)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            if conflicts.is_empty() {
+                ui.label(RichText::new("✓ Geen conflictmarkeringen meer in dit bestand.").color(th().ok));
+                if ui.button("Markeren als opgelost").on_hover_text("Opslaan en git add").clicked() {
+                    act = Some(ConflictAct::Resolved);
+                }
+                return;
+            }
+            let n = conflicts.len();
+            let i = conflicts.iter().position(|c| c.end >= cl).unwrap_or(n - 1);
+            let c = conflicts[i];
+            let inside = c.start <= cl && cl <= c.end;
+            ui.label(RichText::new(format!("⚠ Conflict {} van {n}", i + 1)).color(th().git_conflict));
+            if ui.small_button("◀").on_hover_text("Vorig conflict").clicked() {
+                act = Some(ConflictAct::Goto(conflicts[(i + n - 1) % n].start));
+            }
+            if ui.small_button("▶").on_hover_text("Volgend conflict").clicked() {
+                let j = if inside || c.start < cl { (i + 1) % n } else { i };
+                act = Some(ConflictAct::Goto(conflicts[j].start));
+            }
+            ui.separator();
+            if !inside {
+                ui.label(RichText::new("Zet de cursor in een conflict om het op te lossen.").small().color(th().text_dim));
+                return;
+            }
+            if ui.button("Eigen versie").on_hover_text("Het deel tussen <<<<<<< en ======= houden").clicked() {
+                act = Some(ConflictAct::Pick(c, git::Pick::Ours));
+            }
+            if ui.button("Binnenkomende versie").on_hover_text("Het deel tussen ======= en >>>>>>> houden").clicked() {
+                act = Some(ConflictAct::Pick(c, git::Pick::Theirs));
+            }
+            if ui.button("Beide").on_hover_text("Eerst de eigen, dan de binnenkomende versie").clicked() {
+                act = Some(ConflictAct::Pick(c, git::Pick::Both));
+            }
+        });
+    });
+    act
+}
+
+/// Kleurt de uitvoer van `git diff` / `git show` (maximaal 5000 regels).
+fn diff_job(d: &str, font: &FontId) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let mut in_head = d.starts_with("commit ");
+    for line in d.lines().take(5000) {
+        if line.starts_with("diff ") {
+            in_head = false;
+        }
+        let col = if in_head {
+            if line.starts_with("commit ") { th().heading } else { th().text }
+        } else if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+            th().text_dim
+        } else if line.starts_with('+') {
+            th().git_added
+        } else if line.starts_with('-') {
+            th().git_untracked
+        } else if line.starts_with("@@") {
+            th().info
+        } else {
+            th().text
+        };
+        let bg = if in_head {
+            Color32::TRANSPARENT
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            th().diff_add_bg
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            th().diff_del_bg
+        } else {
+            Color32::TRANSPARENT
+        };
+        job.append(&format!("{line}\n"), 0.0, TextFormat { font_id: font.clone(), color: col, background: bg, ..Default::default() });
+    }
+    job
+}
+
 fn hits_list(ui: &mut egui::Ui, id: &str, hits: &[project::Hit], root: Option<&Path>) -> Option<(PathBuf, usize, usize)> {
     let mut open = None;
     let row_h = 20.0;
@@ -8154,6 +8826,7 @@ impl eframe::App for SuosStorm {
         self.handle_lsp(ctx);
         self.update_doc_highlight(ctx);
         self.poll_git(ctx);
+        self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
             let a = self.active.min(self.tabs.len() - 1);
