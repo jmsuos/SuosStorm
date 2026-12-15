@@ -141,9 +141,82 @@ pub fn diff_lines<'a>(old: &'a str, new: &'a str) -> Vec<(Line, &'a str)> {
     out
 }
 
+/// Eén rij van een diff naast elkaar: (regelnummer, tekst) links (oud) en rechts (nieuw).
+/// Regelnummers zijn 0-gebaseerd.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub left: Option<(usize, &'a str)>,
+    pub right: Option<(usize, &'a str)>,
+}
+
+#[cfg(test)]
+impl Row<'_> {
+    pub fn changed(&self) -> bool {
+        match (self.left, self.right) {
+            (Some(a), Some(b)) => a.1 != b.1,
+            _ => true,
+        }
+    }
+}
+
+/// Zet een regel-diff om in rijen naast elkaar. Een reeks verwijderde regels gevolgd door
+/// toegevoegde regels wordt naast elkaar gezet (gewijzigd), de rest staat tegenover een gat.
+pub fn side_by_side<'a>(diff: &[(Line, &'a str)]) -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    let (mut ln, mut rn) = (0, 0);
+    let mut i = 0;
+    while i < diff.len() {
+        match diff[i].0 {
+            Line::Same => {
+                rows.push(Row { left: Some((ln, diff[i].1)), right: Some((rn, diff[i].1)) });
+                ln += 1;
+                rn += 1;
+                i += 1;
+            }
+            _ => {
+                let mut del = Vec::new();
+                let mut add = Vec::new();
+                while i < diff.len() && diff[i].0 != Line::Same {
+                    match diff[i].0 {
+                        Line::Removed => del.push(diff[i].1),
+                        _ => add.push(diff[i].1),
+                    }
+                    i += 1;
+                }
+                for k in 0..del.len().max(add.len()) {
+                    let left = del.get(k).map(|t| {
+                        ln += 1;
+                        (ln - 1, *t)
+                    });
+                    let right = add.get(k).map(|t| {
+                        rn += 1;
+                        (rn - 1, *t)
+                    });
+                    rows.push(Row { left, right });
+                }
+            }
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sides() {
+        let d = diff_lines("a\nb\nc\nd", "a\nB\nc\nx\nd\ne");
+        let r = side_by_side(&d);
+        assert_eq!(r[0], Row { left: Some((0, "a")), right: Some((0, "a")) });
+        assert_eq!(r[1], Row { left: Some((1, "b")), right: Some((1, "B")) });
+        assert!(r[1].changed() && !r[0].changed());
+        assert_eq!(r[2], Row { left: Some((2, "c")), right: Some((2, "c")) });
+        assert_eq!(r[3], Row { left: None, right: Some((3, "x")) });
+        assert_eq!(r[4], Row { left: Some((3, "d")), right: Some((4, "d")) });
+        assert_eq!(r[5], Row { left: None, right: Some((5, "e")) });
+        assert_eq!(r.len(), 6);
+    }
 
     #[test]
     fn diffing() {
