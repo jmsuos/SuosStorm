@@ -6,9 +6,11 @@ mod cdp;
 mod deco;
 mod debug;
 mod edit;
+mod editorconfig;
 mod fold;
 mod git;
 mod highlight;
+mod history;
 mod lsp;
 mod markup;
 mod project;
@@ -144,6 +146,10 @@ struct Persist {
     intelephense_key: String,
     /// thema-id (zie theme.rs)
     theme: String,
+    /// inspringen per taal (naam uit `Lang::name`): (breedte, tabs)
+    lang_indent: HashMap<String, (usize, bool)>,
+    /// bladwijzers: (bestand, regel 0-gebaseerd)
+    bookmarks: Vec<(PathBuf, usize)>,
 }
 
 impl Default for Persist {
@@ -174,6 +180,8 @@ impl Default for Persist {
             format_on_save: false,
             intelephense_key: String::new(),
             theme: "vice".into(),
+            lang_indent: HashMap::new(),
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -265,6 +273,10 @@ enum Action {
     ParameterInfo,
     ShowIntentions,
     GotoSymbol,
+    LocalHistory,
+    ToggleBookmark,
+    ShowBookmarks,
+    ToggleTodo,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -285,7 +297,8 @@ const ALL_ACTIONS: &[Action] = &[
     Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
     Action::FoldExpandAll, Action::NextTheme, Action::MoveLineUp, Action::MoveLineDown,
     Action::ExpandSelection, Action::ShrinkSelection, Action::FindUsages, Action::GotoImplementation,
-    Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol,
+    Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
+    Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
 ];
 
 impl Action {
@@ -368,6 +381,10 @@ impl Action {
             Action::ParameterInfo => "Parameterinfo",
             Action::ShowIntentions => "Quick fixes en acties…",
             Action::GotoSymbol => "Symbool zoeken in project…",
+            Action::LocalHistory => "Lokale geschiedenis…",
+            Action::ToggleBookmark => "Bladwijzer aan/uit",
+            Action::ShowBookmarks => "Bladwijzers…",
+            Action::ToggleTodo => "TODO",
         }
     }
 
@@ -438,6 +455,10 @@ impl Action {
             Action::ParameterInfo => "Ctrl+P",
             Action::ShowIntentions => "Alt+Enter",
             Action::GotoSymbol => "Ctrl+Alt+Shift+N",
+            Action::LocalHistory => "",
+            Action::ToggleBookmark => "F11",
+            Action::ShowBookmarks => "Shift+F11",
+            Action::ToggleTodo => "",
             _ => "",
         }
     }
@@ -456,6 +477,20 @@ enum Op {
 }
 
 // ───────────────────────────── Datastructuren ─────────────────────────────
+
+/// Tekstcodering van een bestand op schijf.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Enc {
+    #[default]
+    Utf8,
+    Win1252,
+}
+
+/// Talen met een eigen inspringinstelling in *Instellingen*.
+const INDENT_LANGS: &[Lang] = &[
+    Lang::Php, Lang::JavaScript, Lang::TypeScript, Lang::Html, Lang::Css, Lang::Rust, Lang::Python,
+    Lang::Json, Lang::Sql, Lang::Markdown, Lang::Yaml, Lang::Toml, Lang::Shell, Lang::CFamily,
+];
 
 struct Tab {
     uid: u64,
@@ -487,6 +522,9 @@ struct Tab {
     folded: Vec<usize>,
     /// wijzigingstijd op schijf bij laatste laden/opslaan (voor wijzigingen van buitenaf)
     disk: Option<SystemTime>,
+    enc: Enc,
+    /// geldende .editorconfig-eigenschappen
+    ec: editorconfig::Props,
 }
 
 impl Tab {
@@ -514,6 +552,8 @@ impl Tab {
             folds: None,
             folded: Vec::new(),
             disk: None,
+            enc: Enc::Utf8,
+            ec: editorconfig::Props::default(),
         }
     }
     fn title(&self) -> String {
@@ -553,6 +593,8 @@ enum PTarget {
     Line(usize, usize),
     /// bestand op een LSP-positie (regel, utf16-kolom)
     Lsp(PathBuf, usize, usize),
+    /// bestand op een regel (0-gebaseerd)
+    FileLine(PathBuf, usize),
 }
 
 #[derive(Clone)]
@@ -616,6 +658,7 @@ enum Bottom {
     Problems,
     Git,
     Debug,
+    Todo,
 }
 
 #[derive(Clone)]
@@ -717,6 +760,8 @@ enum Dialog {
     About,
     GitRollback { files: Vec<git::FileStatus> },
     NewBranch { name: String, focus: bool },
+    /// Lokale geschiedenis van tab `uid`: versies (nieuwste eerst), selectie, geladen versie
+    History { uid: u64, list: Vec<(u64, PathBuf)>, sel: usize, old: Option<(usize, String)> },
     /// Symbool hernoemen: oude naam, nieuwe naam, positie (tekenindex), tab-uid
     RenameSymbol { old: String, name: String, ci: usize, uid: u64, focus: bool },
 }
@@ -769,6 +814,14 @@ struct SuosStorm {
     ws_syms: (u64, String, Vec<lsp::WsSymbol>),
     /// woord waarvoor gebruik/implementaties gezocht worden
     nav_word: String,
+    /// .gitignore-regels van het project (voor de boom)
+    gitignore: project::GitIgnore,
+    /// lokale geschiedenis (None als er geen opslagmap is)
+    history: Option<history::History>,
+    /// TODO/FIXME in het project
+    todos: Vec<project::Hit>,
+    todo_rx: Option<Receiver<Vec<project::Hit>>>,
+    todo_scanned: bool,
     dialog: Option<Dialog>,
     pending: Vec<Action>,
     pending_project: Option<PathBuf>,
@@ -863,6 +916,7 @@ struct Loaded {
     crlf: bool,
     bom: bool,
     read_only: bool,
+    enc: Enc,
 }
 
 fn mtime(p: &Path) -> Option<SystemTime> {
@@ -874,10 +928,12 @@ fn load_file(path: &Path) -> Result<Loaded, String> {
     if project::is_binary(&bytes) {
         return Err("binair bestand, wordt niet geopend".into());
     }
-    let (mut text, read_only) = match String::from_utf8(bytes) {
-        Ok(s) => (s, false),
-        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+    // geen geldige UTF-8: als Windows-1252 lezen (omkeerbaar, dus gewoon bewerkbaar)
+    let (mut text, enc) = match String::from_utf8(bytes) {
+        Ok(s) => (s, Enc::Utf8),
+        Err(e) => (project::decode_1252(e.as_bytes()), Enc::Win1252),
     };
+    let read_only = false;
     let bom = text.starts_with('\u{feff}');
     if bom {
         text.remove(0);
@@ -886,7 +942,7 @@ fn load_file(path: &Path) -> Result<Loaded, String> {
     if crlf {
         text = text.replace("\r\n", "\n");
     }
-    Ok(Loaded { text, crlf, bom, read_only })
+    Ok(Loaded { text, crlf, bom, read_only, enc })
 }
 
 // ───────────────────────────── Huisstijl ─────────────────────────────
@@ -1292,6 +1348,11 @@ impl SuosStorm {
             doc_hl_req: (0, 0, 0, 0.0, true),
             ws_syms: (0, String::new(), Vec::new()),
             nav_word: String::new(),
+            gitignore: project::GitIgnore::default(),
+            history: eframe::storage_dir(APP_NAME).map(|d| history::History::new(d.join("geschiedenis"))),
+            todos: Vec::new(),
+            todo_rx: None,
+            todo_scanned: false,
             dialog: None,
             pending: Vec::new(),
             pending_project: None,
@@ -1368,11 +1429,28 @@ impl SuosStorm {
         self.status = Some((s.into(), Instant::now(), error));
     }
 
+    /// Inspringing voor tab `idx`: (breedte, tabs). .editorconfig gaat voor de instelling
+    /// per taal, die weer voor de algemene instelling.
+    fn indent_of(&self, idx: usize) -> (usize, bool) {
+        let (mut n, mut tabs) = (self.persist.indent, self.persist.use_tabs);
+        if let Some(t) = self.tabs.get(idx) {
+            if let Some(&(ln, lt)) = self.persist.lang_indent.get(t.lang.name()) {
+                (n, tabs) = (ln, lt);
+            }
+            if let Some(x) = t.ec.tabs {
+                tabs = x;
+            }
+            if let Some(x) = t.ec.indent() {
+                n = x;
+            }
+        }
+        (n.clamp(1, 16), tabs)
+    }
+
     fn indent_unit(&self) -> String {
-        if self.persist.use_tabs {
-            "\t".into()
-        } else {
-            " ".repeat(self.persist.indent.clamp(1, 8))
+        match self.indent_of(self.active) {
+            (_, true) => "\t".into(),
+            (n, false) => " ".repeat(n),
         }
     }
 
@@ -1389,6 +1467,9 @@ impl SuosStorm {
         self.expanded.clear();
         self.tree_sel = None;
         self.index.clear();
+        self.gitignore = project::GitIgnore::new(&root);
+        self.todos.clear();
+        self.todo_scanned = false;
         self.term.cwd = root.clone();
         push_recent(&mut self.persist.recent_projects, &root, 15);
         self.persist.last_project = Some(root.clone());
@@ -1424,13 +1505,16 @@ impl SuosStorm {
                 Ok(l) => {
                     let uid = self.next_uid;
                     self.next_uid += 1;
-                    if l.read_only {
-                        self.set_status("Bestand is geen geldige UTF-8 — alleen-lezen geopend", true);
+                    if l.enc == Enc::Win1252 {
+                        self.set_status("Geen geldige UTF-8: geopend als Windows-1252", false);
                     }
+                    let ec = editorconfig::for_file(path);
                     let mut t = Tab::new(uid, Some(path.to_path_buf()), l.text, Lang::from_path(path));
-                    t.crlf = l.crlf;
+                    t.crlf = if t.text.contains('\n') { l.crlf } else { ec.crlf.unwrap_or(l.crlf || cfg!(windows)) };
                     t.bom = l.bom;
                     t.read_only = l.read_only;
+                    t.enc = l.enc;
+                    t.ec = ec;
                     t.disk = mtime(path);
                     self.tabs.push(t);
                     self.active = self.tabs.len() - 1;
@@ -1489,7 +1573,7 @@ impl SuosStorm {
                 if self.lsp.caps(&p).0 {
                     self.lsp_sync(Some(idx));
                     let (uid, rev) = (self.tabs[idx].uid, self.tabs[idx].rev);
-                    let (n, spaces) = (self.persist.indent, !self.persist.use_tabs);
+                    let (n, spaces) = { let (n, t) = self.indent_of(idx); (n, !t) };
                     if let Some(edits) = self.lsp.format_sync(&p, n, spaces, uid, rev, Duration::from_millis(1500)) {
                         if !edits.is_empty() {
                             self.apply_format(uid, rev, edits);
@@ -1503,15 +1587,57 @@ impl SuosStorm {
             self.set_status("Dit bestand is alleen-lezen (geen geldige UTF-8)", true);
             return false;
         }
+        // .editorconfig: witruimte aan regeleinden en regeleinde aan het eind
+        if t.ec.trim_trailing == Some(true) || t.ec.final_newline == Some(true) {
+            let before = t.text.len();
+            let mut c = t.sel.1;
+            if t.ec.trim_trailing == Some(true) {
+                c = edit::trim_trailing_ws(&mut t.text, c);
+            }
+            if t.ec.final_newline == Some(true) && !t.text.is_empty() && !t.text.ends_with('\n') {
+                t.text.push('\n');
+            }
+            if t.text.len() != before {
+                t.rev += 1;
+                t.sel = (c, c);
+                t.pending_sel = Some((c, c));
+            }
+        }
         let path = t.path.clone().unwrap_or_default();
         let mut out = if t.crlf { t.text.replace('\n', "\r\n") } else { t.text.clone() };
-        if t.bom {
+        if t.bom && t.enc == Enc::Utf8 {
             out.insert(0, '\u{feff}');
         }
-        match std::fs::write(&path, out) {
+        let bytes = match t.enc {
+            Enc::Utf8 => out.into_bytes(),
+            Enc::Win1252 => match project::encode_1252(&out) {
+                Ok(b) => b,
+                Err(c) => {
+                    self.set_status(format!("Niet opgeslagen: ‘{c}’ past niet in Windows-1252. Kies UTF-8 in de statusbalk."), true);
+                    return false;
+                }
+            },
+        };
+        match std::fs::write(&path, bytes) {
             Ok(_) => {
                 t.dirty = false;
                 t.disk = mtime(&path);
+                if let Some(h) = &self.history {
+                    let _ = h.record(&path, &t.text);
+                }
+                let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if name == ".editorconfig" {
+                    for t in &mut self.tabs {
+                        if let Some(p) = &t.path {
+                            t.ec = editorconfig::for_file(p);
+                        }
+                    }
+                } else if name == ".gitignore" {
+                    if let Some(r) = &self.root {
+                        self.gitignore = project::GitIgnore::new(r);
+                    }
+                    self.tree_cache.clear();
+                }
                 if let Some(parent) = path.parent() {
                     self.tree_cache.remove(parent);
                 }
@@ -1587,6 +1713,7 @@ impl SuosStorm {
         t.crlf = l.crlf;
         t.bom = l.bom;
         t.read_only = l.read_only;
+        t.enc = l.enc;
         t.rev += 1;
         let n = t.text.chars().count();
         let sel = (t.sel.0.min(n), t.sel.1.min(n));
@@ -1738,6 +1865,10 @@ impl SuosStorm {
             Action::ParameterInfo => self.param_info(None, false),
             Action::ShowIntentions => self.show_intentions(ctx),
             Action::GotoSymbol => self.open_palette("#"),
+            Action::LocalHistory => self.open_history(),
+            Action::ToggleBookmark => self.toggle_bookmark(),
+            Action::ShowBookmarks => self.open_palette("*"),
+            Action::ToggleTodo => self.toggle_bottom(Bottom::Todo),
             Action::DeleteLine => self.editor_op(ctx, Op::DeleteLine),
             Action::ToggleComment => self.editor_op(ctx, Op::Comment),
             Action::Complete => self.open_completion(ctx),
@@ -1777,6 +1908,10 @@ impl SuosStorm {
             }
             Action::RefreshProject => {
                 self.tree_cache.clear();
+                if let Some(r) = &self.root {
+                    self.gitignore = project::GitIgnore::new(r);
+                }
+                self.todo_scanned = false;
                 self.reindex(ctx);
                 self.reload_clean_tabs();
                 self.set_status("Project vernieuwd", false);
@@ -2414,7 +2549,7 @@ impl SuosStorm {
                         let mut text = l.text;
                         let e = lsp::PosMap::new(&text).edits(&edits);
                         edit::apply_edits(&mut text, &e, 0);
-                        if let Err(e) = write_text(&path, &text, l.crlf, l.bom) {
+                        if let Err(e) = write_text(&path, &text, l.crlf, l.bom, l.enc) {
                             errors.push(format!("{}: {e}", path.display()));
                             continue;
                         }
@@ -2469,7 +2604,7 @@ impl SuosStorm {
             let range = (lo != hi && caps.1).then(|| (lsp::to_lsp_pos(&t.text, lo), lsp::to_lsp_pos(&t.text, hi)));
             if caps.0 || range.is_some() {
                 self.lsp_sync(Some(idx));
-                let (n, spaces) = (self.persist.indent, !self.persist.use_tabs);
+                let (n, spaces) = { let (n, t) = self.indent_of(idx); (n, !t) };
                 if self.lsp.format(&p, range, n, spaces, uid, rev, false) {
                     self.set_status(if range.is_some() { "Selectie opmaken…" } else { "Code opmaken…" }, false);
                     return;
@@ -2700,6 +2835,40 @@ impl SuosStorm {
                 self.focus_editor = true;
             }
         }
+    }
+
+    /// F11: bladwijzer op de huidige regel aan of uit.
+    fn toggle_bookmark(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(p) = t.path.clone() else {
+            self.set_status("Sla het bestand eerst op om een bladwijzer te zetten", false);
+            return;
+        };
+        let line = edit::line_col(&t.text, t.sel.1).0;
+        let k = git::path_key(&p);
+        let before = self.persist.bookmarks.len();
+        self.persist.bookmarks.retain(|(q, l)| !(git::path_key(q) == k && *l == line));
+        if self.persist.bookmarks.len() == before {
+            self.persist.bookmarks.push((p, line));
+            self.set_status(format!("Bladwijzer op regel {} (Shift+F11 voor de lijst)", line + 1), false);
+        } else {
+            self.set_status(format!("Bladwijzer op regel {} verwijderd", line + 1), false);
+        }
+    }
+
+    /// Lokale geschiedenis van het actieve bestand.
+    fn open_history(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(p) = t.path.clone() else {
+            self.set_status("Dit bestand is nog niet opgeslagen", false);
+            return;
+        };
+        let Some(h) = &self.history else {
+            self.set_status("Lokale geschiedenis is niet beschikbaar (geen opslagmap)", true);
+            return;
+        };
+        let list = h.list(&p);
+        self.dialog = Some(Dialog::History { uid: t.uid, list, sel: 0, old: None });
     }
 
     /// Woord onder de cursor van de actieve tab: (tekenindex cursor, woord).
@@ -3869,6 +4038,27 @@ impl SuosStorm {
                 .collect();
             v.sort_by(|a, b| b.0.cmp(&a.0));
             items.extend(v.into_iter().map(|(_, a)| action_item(a)));
+        } else if let Some(rest) = q.strip_prefix('*') {
+            let rest = rest.trim();
+            for (p, l) in &self.persist.bookmarks {
+                let text = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.path.as_deref().map(git::path_key) == Some(git::path_key(p)))
+                    .and_then(|t| t.text.lines().nth(*l).map(|s| s.trim().to_string()))
+                    .unwrap_or_default();
+                let label = format!("{}:{}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), l + 1);
+                if !rest.is_empty() && project::fuzzy_score(rest, &format!("{label} {text}")).is_none() {
+                    continue;
+                }
+                items.push(PItem {
+                    label,
+                    detail: if text.is_empty() { rel(p) } else { text.chars().take(80).collect() },
+                    badge: "★",
+                    color: th().accent2,
+                    target: PTarget::FileLine(p.clone(), *l),
+                });
+            }
         } else if let Some(rest) = q.strip_prefix('#') {
             let rest = rest.trim().to_string();
             if !rest.is_empty() && self.ws_syms.1 != rest {
@@ -4016,7 +4206,7 @@ impl SuosStorm {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Overal zoeken").strong().color(th().heading));
                     ui.label(
-                        RichText::new("bestanden · >acties · @symbolen · #projectsymbolen · :regel")
+                        RichText::new("bestanden · >acties · @symbolen · #projectsymbolen · *bladwijzers · :regel")
                             .small()
                             .color(th().text_dim),
                     );
@@ -4094,6 +4284,7 @@ impl SuosStorm {
                 match it.target.clone() {
                     PTarget::File(p) => self.open_file(&p, None),
                     PTarget::Lsp(p, l, c) => self.goto_lsp(&p, l, c),
+                    PTarget::FileLine(p, l) => self.open_file(&p, Some((l, 0))),
                     PTarget::Action(a) => self.pending.push(a),
                     PTarget::Line(l, c) => {
                         if let Some(t) = self.tabs.get_mut(self.active) {
@@ -4250,6 +4441,10 @@ impl SuosStorm {
             Some(Action::RenameSymbol)
         } else if k(alt, Key::F7) {
             Some(Action::FindUsages)
+        } else if k(Modifiers::SHIFT, Key::F11) {
+            Some(Action::ShowBookmarks)
+        } else if k(Modifiers::NONE, Key::F11) {
+            Some(Action::ToggleBookmark)
         } else if k(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::N) {
             Some(Action::GotoSymbol)
         } else if k(ca, Key::L) {
@@ -4379,6 +4574,12 @@ impl SuosStorm {
                 self.fif.rx = None;
             }
         }
+        if let Some(rx) = &self.todo_rx {
+            if let Ok(v) = rx.try_recv() {
+                self.todos = v;
+                self.todo_rx = None;
+            }
+        }
         let mut done = false;
         if let Some(job) = &self.term.job {
             while let Ok(m) = job.rx.try_recv() {
@@ -4465,6 +4666,7 @@ impl SuosStorm {
                                 Some(Action::Save),
                                 Some(Action::SaveAs),
                                 Some(Action::SaveAll),
+                                Some(Action::LocalHistory),
                                 None,
                                 Some(Action::CloseTab),
                                 Some(Action::CloseAll),
@@ -4515,6 +4717,8 @@ impl SuosStorm {
                                 Some(Action::GotoLine),
                                 None,
                                 Some(Action::GotoSymbol),
+                                Some(Action::ShowBookmarks),
+                                Some(Action::ToggleBookmark),
                                 None,
                                 Some(Action::GotoDefinition),
                                 Some(Action::GotoImplementation),
@@ -4539,6 +4743,7 @@ impl SuosStorm {
                                 Some(Action::ToggleProblems),
                                 Some(Action::ToggleGit),
                                 Some(Action::ToggleDebug),
+                                Some(Action::ToggleTodo),
                                 None,
                                 Some(Action::ZoomIn),
                                 Some(Action::ZoomOut),
@@ -4641,6 +4846,8 @@ impl SuosStorm {
             .and_then(lsp::server_for)
             .map(|(k, _)| (k, self.lsp.state(k)));
         let mut checkout: Option<String> = None;
+        let mut set_enc: Option<(Enc, bool)> = None;
+        let indent = self.indent_of(self.active);
         egui::TopBottomPanel::bottom("status")
             .exact_height(24.0)
             .frame(egui::Frame::none().fill(th().panel).inner_margin(Margin::symmetric(8.0, 3.0)))
@@ -4702,12 +4909,24 @@ impl SuosStorm {
                             if t.read_only {
                                 ui.label(RichText::new("Alleen-lezen").small().color(th().err));
                             }
-                            ui.label(small(if self.persist.use_tabs {
-                                "Tabs".into()
-                            } else {
-                                format!("{} spaties", self.persist.indent)
-                            }));
-                            ui.label(small(if t.bom { "UTF-8 BOM".into() } else { "UTF-8".into() }));
+                            let il = ui.label(small(if indent.1 { "Tabs".into() } else { format!("{} spaties", indent.0) }));
+                            if !t.ec.is_empty() {
+                                il.on_hover_text("Volgens .editorconfig");
+                            }
+                            let enc_name = match (t.enc, t.bom) {
+                                (Enc::Win1252, _) => "Windows-1252",
+                                (Enc::Utf8, true) => "UTF-8 BOM",
+                                (Enc::Utf8, false) => "UTF-8",
+                            };
+                            ui.menu_button(small(enc_name.into()), |ui| {
+                                ui.label(RichText::new("Opslaan als").small().color(th().text_dim));
+                                for (label, e, b) in [("UTF-8", Enc::Utf8, false), ("UTF-8 met BOM", Enc::Utf8, true), ("Windows-1252", Enc::Win1252, false)] {
+                                    if ui.radio(t.enc == e && t.bom == b, label).clicked() {
+                                        set_enc = Some((e, b));
+                                        ui.close_menu();
+                                    }
+                                }
+                            });
                             ui.label(small(if t.crlf { "CRLF".into() } else { "LF".into() }));
                             ui.label(small(t.lang.name().into()));
                             if let Some((key, st)) = &lsp_state {
@@ -4747,6 +4966,16 @@ impl SuosStorm {
                     });
                 });
             });
+        if let Some((e, b)) = set_enc {
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                if (t.enc, t.bom) != (e, b) {
+                    t.enc = e;
+                    t.bom = b;
+                    t.dirty = true;
+                    self.set_status("Codering gewijzigd; wordt toegepast bij opslaan", false);
+                }
+            }
+        }
         if let Some(b) = checkout {
             if self.tabs.iter().any(|t| t.dirty) && !self.save_all() {
                 return;
@@ -4820,7 +5049,7 @@ impl SuosStorm {
                         }
                         Self::tree_context(&r, &root, true, &mut acts);
                         if root_open {
-                            self.tree_dir(ui, &root, 1, &mut acts);
+                            self.tree_dir(ui, &root, 1, &mut acts, false);
                         }
                     });
                 for a in acts {
@@ -4925,7 +5154,8 @@ impl SuosStorm {
         });
     }
 
-    fn tree_dir(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, acts: &mut Vec<TreeAct>) {
+    fn tree_dir(&mut self, ui: &mut egui::Ui, dir: &Path, depth: usize, acts: &mut Vec<TreeAct>, parent_dim: bool) {
+        self.gitignore.add_dir(dir);
         let entries = self
             .tree_cache
             .entry(dir.to_path_buf())
@@ -4936,7 +5166,9 @@ impl SuosStorm {
         }
         for e in entries {
             let open = e.is_dir && self.expanded.contains(&e.path);
-            let dim = e.is_dir && project::is_ignored(&e.name);
+            let dim = parent_dim
+                || (e.is_dir && project::is_ignored(&e.name))
+                || self.gitignore.is_ignored(&e.path, e.is_dir);
             let r = self.tree_row(ui, &e.path, &e.name, e.is_dir, depth, open, dim);
             if r.clicked() {
                 if e.is_dir {
@@ -4947,7 +5179,7 @@ impl SuosStorm {
             }
             Self::tree_context(&r, &e.path, e.is_dir, acts);
             if open {
-                self.tree_dir(ui, &e.path, depth + 1, acts);
+                self.tree_dir(ui, &e.path, depth + 1, acts, dim);
             }
         }
     }
@@ -5111,6 +5343,8 @@ impl SuosStorm {
                             RichText::new("Debug")
                         };
                         ui.selectable_value(&mut self.bottom, Bottom::Debug, dl);
+                        let tl = if self.todos.is_empty() { "TODO".to_string() } else { format!("TODO ({})", self.todos.len()) };
+                        ui.selectable_value(&mut self.bottom, Bottom::Todo, tl);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("×").on_hover_text("Verbergen").clicked() {
                                 self.persist.show_bottom = false;
@@ -5132,6 +5366,7 @@ impl SuosStorm {
                     Bottom::Problems => self.problems_ui(ui),
                     Bottom::Git => self.git_ui(ui),
                     Bottom::Debug => self.debug_ui(ui),
+                    Bottom::Todo => self.todo_ui(ui),
                 }
             });
     }
@@ -5164,6 +5399,51 @@ impl SuosStorm {
 
     fn problem_count(&self) -> usize {
         self.all_problems().iter().map(|x| x.1.len()).sum()
+    }
+
+    /// Zoekt TODO/FIXME/XXX in alle projectbestanden (op een achtergrondthread).
+    fn todo_scan(&mut self, ctx: &egui::Context) {
+        let Some(root) = self.root.clone() else { return };
+        self.todo_scanned = true;
+        let files = self.index.clone();
+        let q = edit::Query { text: r"\b(TODO|FIXME|XXX)\b".into(), case: true, word: false, regex: true };
+        let Ok(m) = q.matcher() else { return };
+        let (tx, rx) = channel();
+        let rp = Self::repaint_fn(ctx);
+        std::thread::spawn(move || {
+            let files = if files.is_empty() { project::index_files(&root, 300_000) } else { files };
+            let _ = tx.send(project::search_in_files(&files, &m, 5000));
+            rp();
+        });
+        self.todo_rx = Some(rx);
+    }
+
+    fn todo_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if !self.todo_scanned && self.todo_rx.is_none() && self.root.is_some() {
+            self.todo_scan(&ctx);
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            if self.todo_rx.is_some() {
+                ui.spinner();
+            } else if self.root.is_none() {
+                ui.label(RichText::new("Open een projectmap").small().color(th().text_dim));
+            } else {
+                let files: HashSet<&PathBuf> = self.todos.iter().map(|h| &h.path).collect();
+                ui.label(
+                    RichText::new(format!("{} TODO/FIXME in {} bestand(en)", self.todos.len(), files.len()))
+                        .small()
+                        .color(th().text_dim),
+                );
+            }
+            if ui.small_button("Vernieuwen").clicked() {
+                self.todo_scan(&ctx);
+            }
+        });
+        if let Some((p, l, c)) = hits_list(ui, "todo_scroll", &self.todos, self.root.as_deref()) {
+            self.open_file(&p, Some((l, c)));
+        }
     }
 
     fn problems_ui(&mut self, ui: &mut egui::Ui) {
@@ -6141,6 +6421,10 @@ impl SuosStorm {
                 .collect(),
             None => HashSet::new(),
         };
+        let bk_lines: HashSet<usize> = match &tab_key {
+            Some(k) => self.persist.bookmarks.iter().filter(|(p, _)| git::path_key(p) == *k).map(|(_, l)| *l).collect(),
+            None => HashSet::new(),
+        };
         let exec_line: Option<(usize, bool)> = match (&self.dbg.state, &tab_key) {
             (debug::State::Break(p, l), Some(k)) => {
                 let f = self.dbg.stack.get(self.dbg.frame).filter(|_| self.dbg.frame > 0);
@@ -6462,6 +6746,10 @@ impl SuosStorm {
                         let cy = y + row.rect.height() / 2.0;
                         if bp_lines.contains(&i) {
                             painter.circle_filled(pos2(gutter.left() + 10.0, cy), 5.5, th().breakpoint);
+                        }
+                        if bk_lines.contains(&i) {
+                            let r = Rect::from_min_max(pos2(gutter.left() + 1.0, y + 1.0), pos2(gutter.left() + 4.0, y + row.rect.height() - 1.0));
+                            painter.rect_filled(r, 1.0, th().accent2);
                         }
                         if let Some((el, top)) = exec_line {
                             if el == i {
@@ -7063,7 +7351,10 @@ impl SuosStorm {
                             ));
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                if ui.button("Herladen van schijf").on_hover_text("Je wijzigingen in SuosStorm gaan verloren").clicked() {
+                                if ui.button("Herladen van schijf").on_hover_text("Je wijzigingen gaan naar de lokale geschiedenis").clicked() {
+                                    if let (Some(h), Some(p)) = (&self.history, &self.tabs[idx].path) {
+                                        let _ = h.record(p, &self.tabs[idx].text);
+                                    }
                                     self.reload_tab(idx);
                                     keep = false;
                                 }
@@ -7098,6 +7389,101 @@ impl SuosStorm {
                         }
                     });
                 });
+            }
+            Dialog::History { uid, list, sel, old } => {
+                match self.tabs.iter().position(|t| t.uid == *uid) {
+                    None => keep = false,
+                    Some(idx) => {
+                        if old.as_ref().map(|o| o.0) != Some(*sel) {
+                            *old = list.get(*sel).and_then(|e| std::fs::read_to_string(&e.1).ok()).map(|t| (*sel, t));
+                        }
+                        let name = self.tabs[idx].title();
+                        let mut restore: Option<String> = None;
+                        egui::Window::new(format!("Lokale geschiedenis: {name}"))
+                            .collapsible(false)
+                            .resizable(true)
+                            .default_size([920.0, 560.0])
+                            .anchor(Align2::CENTER_CENTER, vec2(0.0, -20.0))
+                            .frame(egui::Frame::window(&ctx.style()).fill(th().panel).inner_margin(Margin::same(12.0)))
+                            .show(ctx, |ui| {
+                                if list.is_empty() {
+                                    ui.label("Nog geen versies. Bij elk opslaan wordt een versie bewaard.");
+                                    if ui.button("Sluiten").clicked() {
+                                        keep = false;
+                                    }
+                                    return;
+                                }
+                                ui.horizontal_top(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(190.0);
+                                        egui::ScrollArea::vertical().id_source("hist_list").max_height(470.0).show(ui, |ui| {
+                                            for (i, (ms, _)) in list.iter().enumerate() {
+                                                if ui.selectable_label(i == *sel, ago(*ms)).on_hover_text(utc_time(*ms)).clicked() {
+                                                    *sel = i;
+                                                }
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    ui.vertical(|ui| {
+                                        let Some((_, old_text)) = old.as_ref() else {
+                                            ui.label(RichText::new("Deze versie kan niet gelezen worden").color(th().err));
+                                            return;
+                                        };
+                                        ui.label(RichText::new("− in deze versie, + in de huidige tekst").small().color(th().text_dim));
+                                        let cur = &self.tabs[idx].text;
+                                        let d = history::diff_lines(old_text, cur);
+                                        // alleen wijzigingen met 3 regels context
+                                        let changed: Vec<usize> = d.iter().enumerate().filter(|(_, x)| x.0 != history::Line::Same).map(|(i, _)| i).collect();
+                                        egui::ScrollArea::both().id_source("hist_diff").max_height(430.0).auto_shrink([false, false]).show(ui, |ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            if changed.is_empty() {
+                                                ui.label(RichText::new("Gelijk aan de huidige tekst").color(th().text_dim));
+                                            }
+                                            let near = |i: usize| changed.iter().any(|&c| c.abs_diff(i) <= 3);
+                                            let mut gap = false;
+                                            for (i, (k, l)) in d.iter().enumerate() {
+                                                if !near(i) {
+                                                    if !gap {
+                                                        ui.label(RichText::new("⋯").monospace().color(th().text_dim));
+                                                        gap = true;
+                                                    }
+                                                    continue;
+                                                }
+                                                gap = false;
+                                                let (pre, col) = match k {
+                                                    history::Line::Same => ("  ", th().text_dim),
+                                                    history::Line::Removed => ("− ", th().err),
+                                                    history::Line::Added => ("+ ", th().git_added),
+                                                };
+                                                ui.label(RichText::new(format!("{pre}{l}")).monospace().color(col));
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            if ui.button("Deze versie terugzetten").clicked() {
+                                                restore = Some(old_text.clone());
+                                                keep = false;
+                                            }
+                                            if ui.button("Sluiten").clicked() {
+                                                keep = false;
+                                            }
+                                        });
+                                    });
+                                });
+                            });
+                        if let Some(text) = restore {
+                            let t = &mut self.tabs[idx];
+                            t.text = text;
+                            t.dirty = true;
+                            t.rev += 1;
+                            let n = t.text.chars().count();
+                            t.sel = (t.sel.0.min(n), t.sel.1.min(n));
+                            t.pending_sel = Some(t.sel);
+                            self.set_status("Versie teruggezet (nog niet opgeslagen)", false);
+                        }
+                    }
+                }
             }
             Dialog::GotoLine { input, focus } => {
                 let total = self.tabs.get(self.active).map(|t| edit::line_count(&t.text)).unwrap_or(1);
@@ -7325,6 +7711,31 @@ impl SuosStorm {
                             if !self.persist.use_tabs {
                                 ui.add(egui::DragValue::new(&mut self.persist.indent).clamp_range(1..=8));
                             }
+                        });
+                        ui.end_row();
+                        ui.label("");
+                        ui.collapsing("Per taal (.editorconfig gaat voor)", |ui| {
+                            egui::Grid::new("lang_indent").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+                                for l in INDENT_LANGS {
+                                    let key = l.name().to_string();
+                                    let mut own = self.persist.lang_indent.contains_key(&key);
+                                    if ui.checkbox(&mut own, l.name()).changed() {
+                                        if own {
+                                            self.persist.lang_indent.insert(key.clone(), (self.persist.indent, self.persist.use_tabs));
+                                        } else {
+                                            self.persist.lang_indent.remove(&key);
+                                        }
+                                    }
+                                    if let Some((n, tabs)) = self.persist.lang_indent.get_mut(&key) {
+                                        ui.checkbox(tabs, "Tabs");
+                                        ui.add_enabled(!*tabs, egui::DragValue::new(n).clamp_range(1..=8).suffix(" spaties"));
+                                    } else {
+                                        ui.label("");
+                                        ui.label("");
+                                    }
+                                    ui.end_row();
+                                }
+                            });
                         });
                         ui.end_row();
                         ui.label("Automatisch aanvullen");
@@ -7583,12 +7994,73 @@ fn local_rename(text: &mut String, lang: Lang, old: &str, new: &str) -> usize {
 }
 
 /// Schrijft tekst (intern LF) terug met de oorspronkelijke regeleinden en BOM.
-fn write_text(path: &Path, text: &str, crlf: bool, bom: bool) -> std::io::Result<()> {
-    let mut out = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
-    if bom {
-        out.insert(0, '\u{feff}');
+/// Lijst met zoekresultaten (pad:regel + tekst). Geeft het aangeklikte resultaat terug.
+fn hits_list(ui: &mut egui::Ui, id: &str, hits: &[project::Hit], root: Option<&Path>) -> Option<(PathBuf, usize, usize)> {
+    let mut open = None;
+    let row_h = 20.0;
+    egui::ScrollArea::vertical().id_source(id).auto_shrink([false, false]).show_rows(ui, row_h, hits.len(), |ui, range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for h in &hits[range] {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_filled(rect, 0.0, th().hover);
+            }
+            let rel = root.map(|r| project::rel(r, &h.path)).unwrap_or_else(|| h.path.display().to_string());
+            let g = p.layout_no_wrap(format!("{rel}:{}", h.line + 1), FontId::proportional(12.5), th().accent);
+            let w = g.size().x;
+            p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, th().accent);
+            p.text(pos2(rect.left() + 22.0 + w, rect.center().y), Align2::LEFT_CENTER, &h.text, FontId::monospace(12.5), th().text);
+            if resp.clicked() {
+                open = Some((h.path.clone(), h.line, h.col));
+            }
+        }
+    });
+    open
+}
+
+/// "5 min geleden" e.d. voor een tijdstip in ms sinds 1970.
+fn ago(ms: u64) -> String {
+    let s = history::now_ms().saturating_sub(ms) / 1000;
+    match s {
+        0..=59 => "zojuist".into(),
+        60..=3599 => format!("{} min geleden", s / 60),
+        3600..=86_399 => format!("{} uur geleden", s / 3600),
+        _ => format!("{} dagen geleden", s / 86_400),
     }
-    std::fs::write(path, out)
+}
+
+/// Datum en tijd (UTC) voor een tijdstip in ms sinds 1970.
+fn utc_time(ms: u64) -> String {
+    let secs = ms / 1000;
+    let days = (secs / 86_400) as i64;
+    // burgerlijke datum uit dagnummer (Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{d:02}-{m:02}-{y} {:02}:{:02}:{:02} UTC", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+}
+
+fn write_text(path: &Path, text: &str, crlf: bool, bom: bool, enc: Enc) -> std::io::Result<()> {
+    let mut out = if crlf { text.replace('\n', "\r\n") } else { text.to_string() };
+    match enc {
+        Enc::Utf8 => {
+            if bom {
+                out.insert(0, '\u{feff}');
+            }
+            std::fs::write(path, out)
+        }
+        Enc::Win1252 => match project::encode_1252(&out) {
+            Ok(b) => std::fs::write(path, b),
+            Err(c) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("‘{c}’ past niet in Windows-1252"))),
+        },
+    }
 }
 
 /// Witruimte aan regeleinden weg en precies één regeleinde aan het eind.
@@ -7791,6 +8263,9 @@ impl Drop for SuosStorm {
     }
 }
 
+/// Naam van de app; ook de map waarin eframe en de lokale geschiedenis gegevens bewaren.
+const APP_NAME: &str = "SuosStorm";
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -7802,7 +8277,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "SuosStorm",
+        APP_NAME,
         options,
         Box::new(|cc| Ok(Box::new(SuosStorm::new(cc)))),
     )

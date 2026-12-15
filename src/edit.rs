@@ -590,6 +590,24 @@ pub fn expand_selection(s: &str, c0: usize, c1: usize) -> Option<(usize, usize)>
         .map(|(x, y)| (char_at(s, x), char_at(s, y)))
 }
 
+/// Witruimte aan regeleinden weghalen. Geeft de nieuwe positie van teken-index `track` terug.
+pub fn trim_trailing_ws(s: &mut String, track: usize) -> usize {
+    let mut edits = Vec::new();
+    let mut ci = 0;
+    for line in s.split('\n') {
+        let n = line.chars().count();
+        let t = line.trim_end_matches([' ', '\t']).chars().count();
+        if t < n {
+            edits.push((ci + t, ci + n, String::new()));
+        }
+        ci += n + 1;
+    }
+    if edits.is_empty() {
+        return track;
+    }
+    apply_edits(s, &edits, track)
+}
+
 /// Past meerdere niet-overlappende bewerkingen toe (tekenbereiken in de oorspronkelijke
 /// tekst). Geeft de nieuwe positie van teken-index `track` terug.
 pub fn apply_edits(s: &mut String, edits: &[(usize, usize, String)], track: usize) -> usize {
@@ -824,6 +842,13 @@ mod tests {
         assert_eq!(seen[3], "\"a b\", x");
         assert_eq!(seen[4], "(\"a b\", x)");
         assert_eq!(seen.last().unwrap(), s);
+    }
+
+    #[test]
+    fn trimming() {
+        let mut s = String::from("a  \nbé\t \n\nc ");
+        assert_eq!(trim_trailing_ws(&mut s, 10), 6);
+        assert_eq!(s, "a\nbé\n\nc");
     }
 
     #[test]
