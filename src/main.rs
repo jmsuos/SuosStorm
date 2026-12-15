@@ -1087,6 +1087,8 @@ struct SuosStorm {
     split_last: u64,
     /// plek van het linker- en rechtervak (laatste frame)
     split_rects: [Rect; 2],
+    /// zonder venster (tests): geen dialogen van Windows openen, die zouden blijven wachten
+    headless: bool,
     /// symbool onder de cursor: (tab-uid, rev, bereiken als (regel, tekenkolom))
     doc_hl: Option<(u64, u64, Vec<((usize, usize), (usize, usize))>)>,
     /// laatste cursorstand voor documentHighlight: (uid, rev, cursor, sinds, verstuurd)
@@ -1639,6 +1641,7 @@ impl SuosStorm {
             split_right: true,
             split_last: 0,
             split_rects: [Rect::NOTHING; 2],
+            headless: false,
             doc_hl: None,
             doc_hl_req: (0, 0, 0, 0.0, true),
             ws_syms: (0, String::new(), Vec::new()),
@@ -1728,6 +1731,11 @@ impl SuosStorm {
                 app.active = 0;
             }
         }
+    }
+
+    /// Een bestandsdialoog van Windows, behalve zonder venster (tests).
+    fn file_dialog(&self) -> Option<rfd::FileDialog> {
+        (!self.headless).then(rfd::FileDialog::new)
     }
 
     fn set_status(&mut self, s: impl Into<String>, error: bool) {
@@ -1856,7 +1864,8 @@ impl SuosStorm {
         }
         let need_path = ask_path || self.tabs[idx].path.is_none();
         if need_path {
-            let mut dlg = rfd::FileDialog::new().set_file_name(self.tabs[idx].title());
+            let Some(dlg) = self.file_dialog() else { return false };
+            let mut dlg = dlg.set_file_name(self.tabs[idx].title());
             if let Some(r) = &self.root {
                 dlg = dlg.set_directory(r);
             }
@@ -2067,7 +2076,7 @@ impl SuosStorm {
                 }
             }
             Action::OpenFile => {
-                let mut d = rfd::FileDialog::new();
+                let Some(mut d) = self.file_dialog() else { return };
                 if let Some(r) = &self.root {
                     d = d.set_directory(r);
                 }
@@ -2078,7 +2087,7 @@ impl SuosStorm {
                 }
             }
             Action::OpenFolder => {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                if let Some(p) = self.file_dialog().and_then(|d| d.pick_folder()) {
                     self.open_project(p, ctx);
                 }
             }
@@ -2181,8 +2190,7 @@ impl SuosStorm {
             Action::RunTests => self.run_tests(ctx, String::new()),
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
             Action::CompareWithFile => {
-                if let Some(t) = self.tabs.get(self.active) {
-                    let mut d = rfd::FileDialog::new();
+                if let (Some(t), Some(mut d)) = (self.tabs.get(self.active), self.file_dialog()) {
                     if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()).or(self.root.as_deref()) {
                         d = d.set_directory(dir);
                     }
@@ -10298,6 +10306,7 @@ mod tests {
             let ctx = egui::Context::default();
             let persist = Persist { lsp_enabled: false, restore_session: false, ..Default::default() };
             let mut app = SuosStorm::build(&ctx, persist);
+            app.headless = true;
             app.history = Some(history::History::new(dir.join("_geschiedenis")));
             let mut h = Harness { app, ctx, dir, events: Vec::new() };
             h.frames(2);
@@ -10509,7 +10518,7 @@ mod tests {
         assert!(h.app.split.is_some(), "Editor naast elkaar is niet uitgevoerd");
     }
 
-    /// Alle acties zonder vensters van Windows, processen of netwerk: geen paniek,
+    /// Alle acties zonder processen of netwerk (dialogen van Windows zijn uit): geen paniek,
     /// ook niet met twee open tabs en daarna zonder tabs.
     #[test]
     fn actions_do_not_panic() {
@@ -10517,15 +10526,34 @@ mod tests {
         h.open("a.php", "<?php\nfunction f() {\n    return 1;\n}\n// TODO iets\n");
         h.open("b.js", "const a = [1, 2];\n");
         let skip = [
-            Action::OpenFile, Action::OpenFolder, Action::SaveAs, Action::CompareWithFile, Action::Quit,
-            Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
+            Action::Quit, Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
             Action::RunTests, Action::GitInit, Action::GitPush, Action::GitPull,
         ];
+        // waakhond: blijft een actie hangen (bijv. op een venster), dan stopt de test met de naam
+        // in plaats van de CI eindeloos te laten wachten
+        let now: std::sync::Arc<std::sync::Mutex<(String, Instant)>> =
+            std::sync::Arc::new(std::sync::Mutex::new((String::new(), Instant::now())));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let (now, done) = (now.clone(), done.clone());
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let (name, since) = now.lock().unwrap().clone();
+                    if since.elapsed() > Duration::from_secs(30) {
+                        use std::io::Write;
+                        let _ = writeln!(std::io::stderr(), "actions_do_not_panic: {name} blijft hangen (>30 s)");
+                        std::process::exit(101);
+                    }
+                }
+            });
+        }
         for round in 0..2 {
             for &a in ALL_ACTIONS {
                 if skip.contains(&a) {
                     continue;
                 }
+                *now.lock().unwrap() = (format!("{a:?} (ronde {round})"), Instant::now());
                 h.action(a);
                 h.frames(1);
                 h.app.dialog = None;
@@ -10539,5 +10567,6 @@ mod tests {
                 h.frames(1);
             }
         }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
