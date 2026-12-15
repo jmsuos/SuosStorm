@@ -9,8 +9,8 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 
 | Onderdeel | Wat het doet |
 |---|---|
-| **Projectboom** | Map openen, bestanden en mappen aanmaken, hernoemen en verwijderen, pad kopiëren, tonen in Verkenner, terminal hier openen. `vendor`, `node_modules` en dergelijke worden gedimd en niet geïndexeerd. |
-| **Editor** | Tabbladen, regelnummers, huidige-regelmarkering, bijpassende haakjes, haakjes en quotes automatisch sluiten (ook om een selectie heen), slim inspringen bij Enter, Tab/Shift+Tab, regel dupliceren/verwijderen/verplaatsen, selectie stapsgewijs uitbreiden (`Ctrl+W`), commentaar aan/uit, ongedaan maken. Behoudt CRLF/LF en BOM. Bestanden die buiten SuosStorm wijzigen worden automatisch herladen; heb je zelf niet-opgeslagen wijzigingen, dan krijg je eerst een vraag. |
+| **Projectboom** | Map openen, bestanden en mappen aanmaken, hernoemen en verwijderen, pad kopiëren, tonen in Verkenner, terminal hier openen. `vendor`, `node_modules` en dergelijke, plus alles wat `.gitignore` uitsluit (ook geneste `.gitignore`-bestanden en `.git/info/exclude`), worden gedimd en niet geïndexeerd of doorzocht. |
+| **Editor** | Tabbladen, regelnummers, huidige-regelmarkering, bijpassende haakjes, haakjes en quotes automatisch sluiten (ook om een selectie heen), slim inspringen bij Enter, Tab/Shift+Tab, regel dupliceren/verwijderen/verplaatsen, selectie stapsgewijs uitbreiden (`Ctrl+W`), commentaar aan/uit, ongedaan maken. Behoudt CRLF/LF en BOM. Bestanden die geen geldige UTF-8 zijn, opent SuosStorm als Windows-1252 en slaat ze ook zo op; via de codering in de statusbalk zet je een bestand om naar UTF-8 (met of zonder BOM) of Windows-1252. Bestanden die buiten SuosStorm wijzigen worden automatisch herladen; heb je zelf niet-opgeslagen wijzigingen, dan krijg je eerst een vraag. |
 | **Hernoemen** | `Shift+F6`: via de taalserver in alle bestanden (open tabs in de editor, de rest op schijf). Zonder taalserver binnen het huidige bestand, buiten strings en commentaar. Voor PHP is hernoemen een functie van Intelephense Premium (licentiesleutel in *Instellingen*). |
 | **Code opmaken** | `Ctrl+Alt+L` via de taalserver, voor het hele bestand of alleen de selectie. Optioneel *opmaken bij opslaan*. Zonder formatter wordt alleen witruimte opgeschoond. |
 | **Code folding** | Pijltjes in de kantlijn (klik om in of uit te klappen), `Ctrl+Shift+-` / `Ctrl+Shift+=` voor het blok bij de cursor, `Ctrl+Alt+-` / `Ctrl+Alt+=` voor alles. Werkt op accolades, HTML-tags, commentaar, inspringing (Python/YAML) en Markdown-koppen. |
@@ -25,6 +25,9 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Debugger (PHP en Node.js)** | PHP via Xdebug, JavaScript via de Node.js-inspector. Breakpoints (klik in de kantlijn of `Ctrl+F8`), *Bestand debuggen* (`Shift+F9`, voor .php en .js), *Luisteren* voor PHP-verzoeken uit de browser of Docker, *Node koppelen* voor een proces dat met `node --inspect` draait, stappen (`F7` / `F8` / `Shift+F8`), hervatten (`F9`), call stack, variabelen (uitklapbaar), expressies evalueren en de waarde van een variabele bij hover. Padkoppelingen voor servers en containers. |
 | **Terminal** | Ingebouwd (cmd.exe), met geschiedenis (↑/↓), `cd` en stoppen. |
 | **Uitvoeren** | `Shift+F10` draait het huidige bestand (php, node, python, cargo, go, bat, ps1, html). Er is ook een *PHP-ontwikkelserver* (`php -S localhost:8000`). |
+| **Instellingen per project** | `.editorconfig` wordt gelezen (`indent_style`, `indent_size`/`tab_width`, `end_of_line` voor nieuwe bestanden, `insert_final_newline`, `trim_trailing_whitespace`). Daarnaast kun je in *Instellingen* per taal inspringen instellen; `.editorconfig` gaat daar voor. |
+| **Lokale geschiedenis** | Bij elk opslaan wordt een versie bewaard (maximaal 50 per bestand, tot 2 MB). *Bestand → Lokale geschiedenis…* toont per versie het verschil met de huidige tekst en kan een versie terugzetten. |
+| **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
 | **Thema's** | *Vice City* (standaard, Miami Vice / GTA VI: neonroze, zonsondergang, synthwave-welkomstscherm met palmbomen), *Neon Nacht* (cyberpunk), *Ocean Drive* (licht) en *Darcula* (klassiek). Kiezen via *Instellingen*, *Beeld → Thema*, `Ctrl+Alt+T` of `suosstorm.exe --thema neon`. |
 | **Overig** | Slepen en neerzetten van mappen/bestanden, `suosstorm.exe <map>` vanaf de opdrachtregel, zoomen met Ctrl+scrollwiel. Gebruikt JetBrains Mono als die geïnstalleerd is, anders Consolas. |
@@ -104,6 +107,7 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Quick fixes en acties | `Alt+Enter` |
 | Snelle documentatie | `Ctrl+Q` |
 | Volgend / vorig probleem | `F2` / `Shift+F2` |
+| Bladwijzer / bladwijzers tonen | `F11` / `Shift+F11` |
 | Problemen / Git | `Alt+6` / `Alt+0` |
 | Commit / push / pull | `Ctrl+K` / `Ctrl+Shift+K` / `Ctrl+T` |
 | Debuggen / breakpoint | `Shift+F9` / `Ctrl+F8` |
@@ -136,6 +140,8 @@ src/
   debug.rs      PHP-debugger: DBGp-protocol (Xdebug), XML/base64, padkoppelingen
   cdp.rs        Node.js-debugger: Chrome DevTools Protocol via WebSocket
   fold.rs       code folding: inklapbare blokken per taal
+  editorconfig.rs  .editorconfig lezen (inspringing, regeleinden, witruimte)
+  history.rs    lokale geschiedenis en regel-diff
   theme.rs      thema's (alle kleuren) en contrastcontrole
   deco.rs       decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
 build.rs        huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maakt het .ico
