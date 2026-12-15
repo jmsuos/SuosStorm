@@ -299,6 +299,297 @@ pub fn find_all(s: &str, q: &str, case: bool) -> Vec<(usize, usize)> {
     }
 }
 
+// ─────────── Zoekopdracht met opties (hoofdletters, heel woord, regex) ───────────
+
+/// Een zoekopdracht zoals de zoekbalk en *Zoeken in bestanden* die opbouwen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Query {
+    pub text: String,
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+}
+
+/// Gecompileerde zoekopdracht.
+pub struct Matcher {
+    q: Query,
+    re: Option<regex::Regex>,
+}
+
+impl Query {
+    #[cfg(test)]
+    pub fn literal(text: &str, case: bool) -> Query {
+        Query { text: text.to_string(), case, ..Default::default() }
+    }
+    /// Compileert de zoekopdracht. Een ongeldige reguliere expressie geeft een foutmelding.
+    pub fn matcher(&self) -> Result<Matcher, String> {
+        let re = if self.regex {
+            let r = regex::RegexBuilder::new(&self.text)
+                .case_insensitive(!self.case)
+                .multi_line(true)
+                .crlf(true)
+                .size_limit(1 << 22)
+                .build()
+                .map_err(|e| match e {
+                    regex::Error::Syntax(s) => s.lines().last().unwrap_or("ongeldige expressie").trim().to_string(),
+                    regex::Error::CompiledTooBig(_) => "expressie is te groot".to_string(),
+                    _ => "ongeldige expressie".to_string(),
+                })?;
+            Some(r)
+        } else {
+            None
+        };
+        Ok(Matcher { q: self.clone(), re })
+    }
+}
+
+fn word_bounded(s: &str, a: usize, b: usize) -> bool {
+    let before = s[..a].chars().next_back();
+    let after = s[b..].chars().next();
+    let first = s[a..b].chars().next();
+    let last = s[a..b].chars().next_back();
+    // grens alleen eisen waar de match zelf met een woordteken begint/eindigt
+    let ok_start = !(first.is_some_and(is_word) && before.is_some_and(is_word));
+    let ok_end = !(last.is_some_and(is_word) && after.is_some_and(is_word));
+    ok_start && ok_end
+}
+
+impl Matcher {
+    /// Alle niet-lege voorkomens als byte-bereiken (maximaal 100.000).
+    pub fn find_all(&self, s: &str) -> Vec<(usize, usize)> {
+        if self.q.text.is_empty() {
+            return Vec::new();
+        }
+        let raw: Vec<(usize, usize)> = match &self.re {
+            Some(re) => re
+                .find_iter(s)
+                .filter(|m| !m.is_empty())
+                .map(|m| (m.start(), m.end()))
+                .take(100_000)
+                .collect(),
+            None => find_all(s, &self.q.text, self.q.case),
+        };
+        if self.q.word {
+            raw.into_iter().filter(|&(a, b)| word_bounded(s, a, b)).collect()
+        } else {
+            raw
+        }
+    }
+
+    /// Vervangtekst voor de match `a..b` in `s`. Bij regex worden `$1`, `${naam}` ingevuld.
+    pub fn replacement(&self, s: &str, a: usize, b: usize, rep: &str) -> String {
+        if let Some(re) = &self.re {
+            // opnieuw matchen vanaf het begin van de match, zodat ankers en groepen kloppen
+            if let Some(c) = re.captures_at(s, a).filter(|c| c.get(0).map(|m| (m.start(), m.end())) == Some((a, b))) {
+                let mut out = String::new();
+                c.expand(rep, &mut out);
+                return out;
+            }
+        }
+        rep.to_string()
+    }
+
+    /// Is `a..b` in `s` precies een match? (voor *Vervangen* van de huidige selectie)
+    pub fn is_match_at(&self, s: &str, a: usize, b: usize) -> bool {
+        a < b && self.find_all(s).iter().any(|&r| r == (a, b))
+    }
+
+    /// Vervangt alle voorkomens. Geeft (nieuwe tekst, aantal) terug.
+    pub fn replace_all(&self, s: &str, rep: &str) -> (String, usize) {
+        let m = self.find_all(s);
+        let mut out = String::with_capacity(s.len());
+        let mut last = 0;
+        for &(a, b) in &m {
+            out.push_str(&s[last..a]);
+            out.push_str(&self.replacement(s, a, b, rep));
+            last = b;
+        }
+        out.push_str(&s[last..]);
+        (out, m.len())
+    }
+}
+
+// ─────────── Haakjes en quotes automatisch sluiten ───────────
+
+fn closer_of(c: char) -> Option<char> {
+    match c {
+        '(' => Some(')'),
+        '[' => Some(']'),
+        '{' => Some('}'),
+        '"' | '\'' | '`' => Some(c),
+        _ => None,
+    }
+}
+
+/// Typt `ch` met automatisch sluiten van haakjes en quotes: een paar invoegen, een selectie
+/// omsluiten of over een sluitteken heen typen. Geeft de nieuwe selectie terug, of `None`
+/// als het teken gewoon ingevoegd moet worden. `quotes`: ook quotes koppelen.
+pub fn type_char(s: &mut String, c0: usize, c1: usize, ch: char, quotes: bool) -> Option<(usize, usize)> {
+    let (c0, c1) = sorted(c0, c1);
+    let (b0, b1) = (byte_at(s, c0), byte_at(s, c1));
+    let is_quote = matches!(ch, '"' | '\'' | '`');
+    if is_quote && !quotes {
+        return None;
+    }
+    let prev = s[..b0].chars().next_back();
+    let next = s[b1..].chars().next();
+    // over het sluitteken heen typen
+    if c0 == c1 && (matches!(ch, ')' | ']' | '}') || is_quote) && next == Some(ch) {
+        return Some((c0 + 1, c0 + 1));
+    }
+    let close = closer_of(ch)?;
+    if c0 != c1 {
+        let inner = s[b0..b1].to_string();
+        s.replace_range(b0..b1, &format!("{ch}{inner}{close}"));
+        let n = inner.chars().count();
+        return Some((c0 + 1, c0 + 1 + n));
+    }
+    let next_ok = match next {
+        None => true,
+        Some(n) => n.is_whitespace() || matches!(n, ')' | ']' | '}' | ',' | ';' | ':' | '>'),
+    };
+    if !next_ok {
+        return None;
+    }
+    // geen quotepaar na een woordteken (it's) of escape
+    if is_quote && prev.is_some_and(|p| is_word(p) || p == ch || p == '\\') {
+        return None;
+    }
+    s.insert(b0, close);
+    s.insert(b0, ch);
+    Some((c0 + 1, c0 + 1))
+}
+
+/// Backspace tussen een leeg paar (`(|)`, `"|"`) verwijdert beide tekens. Geeft de nieuwe cursor terug.
+pub fn backspace_pair(s: &mut String, c0: usize, c1: usize) -> Option<usize> {
+    if c0 != c1 || c0 == 0 {
+        return None;
+    }
+    let b = byte_at(s, c0);
+    let prev = s[..b].chars().next_back()?;
+    let next = s[b..].chars().next()?;
+    if closer_of(prev) != Some(next) {
+        return None;
+    }
+    s.replace_range(b - prev.len_utf8()..b + next.len_utf8(), "");
+    Some(c0 - 1)
+}
+
+// ─────────── Regels verplaatsen ───────────
+
+/// Verplaatst de regels van de selectie (anker `a`, cursor `c`) één regel omhoog of omlaag.
+/// Geeft de nieuwe (anker, cursor) terug, of `None` aan de rand van het bestand.
+pub fn move_lines(s: &mut String, a: usize, c: usize, up: bool) -> Option<(usize, usize)> {
+    let (lo, hi) = sorted(a, c);
+    let lb = byte_at(s, lo);
+    let mut hb = byte_at(s, hi);
+    // een selectie die op kolom 0 van de volgende regel eindigt, telt die regel niet mee
+    if hi > lo && hb > lb && s.as_bytes()[hb - 1] == b'\n' {
+        hb -= 1;
+    }
+    let start = s[..lb].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let end = s[hb..].find('\n').map(|p| p + hb).unwrap_or(s.len());
+    let block = s[start..end].to_string();
+    if up {
+        if start == 0 {
+            return None;
+        }
+        let pstart = s[..start - 1].rfind('\n').map(|p| p + 1).unwrap_or(0);
+        let prev = s[pstart..start - 1].to_string();
+        s.replace_range(pstart..end, &format!("{block}\n{prev}"));
+        let shift = prev.chars().count() + 1;
+        Some((a - shift, c - shift))
+    } else {
+        if end >= s.len() {
+            return None;
+        }
+        let nend = s[end + 1..].find('\n').map(|p| p + end + 1).unwrap_or(s.len());
+        let next = s[end + 1..nend].to_string();
+        s.replace_range(start..nend, &format!("{next}\n{block}"));
+        let shift = next.chars().count() + 1;
+        Some((a + shift, c + shift))
+    }
+}
+
+// ─────────── Selectie uitbreiden ───────────
+
+/// Alle haakjesparen `(open, sluit)` als byte-posities (strings en commentaar niet overgeslagen).
+fn bracket_pairs(s: &str) -> Vec<(usize, usize)> {
+    let mut stack: Vec<(char, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '[' | '{' => stack.push((c, i)),
+            ')' | ']' | '}' => {
+                let want = match c {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if let Some(p) = stack.iter().rposition(|x| x.0 == want) {
+                    out.push((stack[p].1, i));
+                    stack.truncate(p);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Breidt de selectie stapsgewijs uit: woord → inhoud van string/haakjes → met haakjes →
+/// regel → hele tekst. Geeft de nieuwe selectie (tekenindexen) terug.
+pub fn expand_selection(s: &str, c0: usize, c1: usize) -> Option<(usize, usize)> {
+    let (c0, c1) = sorted(c0, c1);
+    let (b0, b1) = (byte_at(s, c0), byte_at(s, c1));
+    let mut cands: Vec<(usize, usize)> = Vec::new();
+    // woord
+    let ws = s[..b0].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map(|(i, _)| i).unwrap_or(b0);
+    let we = s[b1..].char_indices().find(|(_, c)| !is_word(*c)).map(|(i, _)| i + b1).unwrap_or(s.len());
+    cands.push((ws, we));
+    // strings op de huidige regel
+    let ls = s[..b0].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let le = s[b1..].find('\n').map(|p| p + b1).unwrap_or(s.len());
+    let line = &s[ls..le];
+    for q in ['"', '\'', '`'] {
+        let mut open: Option<usize> = None;
+        let mut prev_bs = false;
+        for (i, c) in line.char_indices() {
+            if c == q && !prev_bs {
+                match open.take() {
+                    Some(o) => {
+                        cands.push((ls + o + 1, ls + i));
+                        cands.push((ls + o, ls + i + 1));
+                    }
+                    None => open = Some(i),
+                }
+            }
+            prev_bs = c == '\\' && !prev_bs;
+        }
+    }
+    // haakjes
+    for (o, c) in bracket_pairs(s) {
+        if o <= b0 && c >= b1 {
+            cands.push((o + 1, c));
+            cands.push((o, c + 1));
+        }
+    }
+    // regel(s): eerst zonder inspringing, dan helemaal
+    let t = &s[ls..le];
+    let lead = t.len() - t.trim_start().len();
+    let trail = t.len() - t.trim_end().len();
+    if lead + trail < t.len() {
+        cands.push((ls + lead, le - trail));
+    }
+    cands.push((ls, le));
+    cands.push((0, s.len()));
+    cands
+        .into_iter()
+        .filter(|&(x, y)| x <= b0 && y >= b1 && (x, y) != (b0, b1))
+        .min_by_key(|&(x, y)| y - x)
+        .map(|(x, y)| (char_at(s, x), char_at(s, y)))
+}
+
 /// Past meerdere niet-overlappende bewerkingen toe (tekenbereiken in de oorspronkelijke
 /// tekst). Geeft de nieuwe positie van teken-index `track` terug.
 pub fn apply_edits(s: &mut String, edits: &[(usize, usize, String)], track: usize) -> usize {
@@ -448,6 +739,91 @@ mod tests {
         assert_eq!(find_all("Aa aA", "aa", false), vec![(0, 2), (3, 5)]);
         assert_eq!(find_all("Aa aA", "aa", true), vec![]);
         assert_eq!(find_all("éa ÉA", "a", false), vec![(2, 3), (6, 7)]);
+    }
+
+    #[test]
+    fn query_options() {
+        let m = |t: &str, case, word, regex| Query { text: t.into(), case, word, regex }.matcher().unwrap();
+        // heel woord
+        assert_eq!(m("foo", false, true, false).find_all("foo food Foo _foo"), vec![(0, 3), (9, 12)]);
+        assert_eq!(m("$x", true, true, false).find_all("$x $xy a$x"), vec![(0, 2), (8, 10)]);
+        // regex, hoofdletterongevoelig, lege matches overgeslagen
+        assert_eq!(m(r"f\w+", false, false, true).find_all("Foo bar fiets"), vec![(0, 3), (8, 13)]);
+        assert_eq!(m(r"^", false, false, true).find_all("a\nb"), vec![]);
+        assert_eq!(m(r"^b", true, false, true).find_all("a\nb"), vec![(2, 3)]);
+        // vervangen met groepen
+        let r = m(r"(\w+)@(\w+)", true, false, true);
+        assert_eq!(r.replace_all("jan@x, piet@y", "$2:$1"), ("x:jan, y:piet".to_string(), 2));
+        assert!(r.is_match_at("a jan@x", 2, 7));
+        assert!(!r.is_match_at("a jan@x", 3, 7));
+        // letterlijk: geen $-expansie
+        assert_eq!(m("a", true, false, false).replace_all("aba", "$1"), ("$1b$1".to_string(), 2));
+        // ongeldige regex
+        assert!(Query { text: "(".into(), regex: true, ..Default::default() }.matcher().is_err());
+    }
+
+    #[test]
+    fn auto_close() {
+        let t = |s: &str, a: usize, b: usize, ch: char| {
+            let mut s = s.to_string();
+            let r = type_char(&mut s, a, b, ch, true);
+            (s, r)
+        };
+        assert_eq!(t("f", 1, 1, '('), ("f()".into(), Some((2, 2))));
+        assert_eq!(t("f()", 2, 2, ')'), ("f()".into(), Some((3, 3))));
+        assert_eq!(t("x = ;", 4, 4, '"'), ("x = \"\";".into(), Some((5, 5))));
+        assert_eq!(t("\"ab\"", 3, 3, '"'), ("\"ab\"".into(), Some((4, 4))));
+        // niet koppelen vóór een woord of na een woordteken
+        assert_eq!(t("abc", 0, 0, '('), ("abc".into(), None));
+        assert_eq!(t("it", 2, 2, '\''), ("it".into(), None));
+        // selectie omsluiten
+        assert_eq!(t("a bc d", 2, 4, '['), ("a [bc] d".into(), Some((3, 5))));
+        assert_eq!(t("a bc d", 4, 2, '\''), ("a 'bc' d".into(), Some((3, 5))));
+        // quotes uit
+        let mut s = String::from("x");
+        assert_eq!(type_char(&mut s, 1, 1, '\'', false), None);
+        // backspace
+        let mut s = String::from("f(é)");
+        assert_eq!(backspace_pair(&mut s, 2, 2), None);
+        let mut s = String::from("f()");
+        assert_eq!(backspace_pair(&mut s, 2, 2), Some(1));
+        assert_eq!(s, "f");
+    }
+
+    #[test]
+    fn moving_lines() {
+        let mut s = String::from("a\nbb\nc");
+        assert_eq!(move_lines(&mut s, 3, 3, true), Some((1, 1)));
+        assert_eq!(s, "bb\na\nc");
+        assert_eq!(move_lines(&mut s, 0, 0, true), None);
+        assert_eq!(move_lines(&mut s, 1, 1, false), Some((3, 3)));
+        assert_eq!(s, "a\nbb\nc");
+        assert_eq!(move_lines(&mut s, 5, 5, false), None);
+        // meerdere regels; selectie die op kolom 0 eindigt
+        let mut s = String::from("1\n2\n3\n4");
+        assert_eq!(move_lines(&mut s, 2, 6, false), Some((4, 8)));
+        assert_eq!(s, "1\n4\n2\n3");
+        assert_eq!(move_lines(&mut s, 4, 7, true), Some((2, 5)));
+        assert_eq!(s, "1\n2\n3\n4");
+    }
+
+    #[test]
+    fn expanding_selection() {
+        let s = "if (foo(\"a b\", x)) {\n    run();\n}";
+        let mut sel = (11, 11); // vóór de b in "a b"
+        let mut seen = Vec::new();
+        while let Some(n) = expand_selection(s, sel.0, sel.1) {
+            assert!(n.0 <= sel.0 && n.1 >= sel.1 && n != sel);
+            sel = n;
+            let (b0, b1) = (byte_at(s, n.0), byte_at(s, n.1));
+            seen.push(s[b0..b1].to_string());
+        }
+        assert_eq!(seen[0], "b");
+        assert_eq!(seen[1], "a b");
+        assert_eq!(seen[2], "\"a b\"");
+        assert_eq!(seen[3], "\"a b\", x");
+        assert_eq!(seen[4], "(\"a b\", x)");
+        assert_eq!(seen.last().unwrap(), s);
     }
 
     #[test]
