@@ -322,6 +322,8 @@ pub struct Diag {
     pub severity: u8,
     pub message: String,
     pub source: String,
+    /// oorspronkelijke diagnostiek van de server (meegestuurd bij code actions)
+    pub raw: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -353,8 +355,58 @@ pub struct Location {
     pub col: usize,
 }
 
+/// Soort navigatie waarvoor locaties gevraagd zijn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Nav {
+    References,
+    Implementation,
+}
+
+/// Parameterinfo: de actieve signatuur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    pub label: String,
+    /// actieve parameter als tekenbereik in `label`
+    pub active: Option<(usize, usize)>,
+    pub doc: String,
+    /// (index, aantal) als er meerdere overloads zijn
+    pub index: usize,
+    pub count: usize,
+}
+
+/// Quick fix / refactoring van de server.
+#[derive(Clone, Debug)]
+pub struct CodeAction {
+    pub title: String,
+    pub kind: String,
+    pub preferred: bool,
+    /// reden waarom de actie nu niet kan
+    pub disabled: Option<String>,
+    key: &'static str,
+    raw: Value,
+}
+
+/// Symbool uit het hele project (workspace/symbol).
+#[derive(Clone, Debug)]
+pub struct WsSymbol {
+    pub name: String,
+    pub kind: u8,
+    pub container: String,
+    pub path: PathBuf,
+    /// (regel, utf16-kolom)
+    pub pos: (usize, usize),
+}
+
 /// Wat de editor van de LSP terugkrijgt.
 pub enum Reply {
+    Locations { uid: u64, nav: Nav, locs: Vec<Location> },
+    Signature { uid: u64, seq: u64, sig: Option<Signature> },
+    CodeActions { uid: u64, seq: u64, actions: Vec<CodeAction> },
+    /// documentHighlight: bereiken (regel, utf16-kolom) in document `uid` op versie `rev`
+    Highlights { uid: u64, rev: u64, ranges: Vec<((usize, usize), (usize, usize))> },
+    Symbols { seq: u64, items: Vec<WsSymbol> },
+    /// Bewerking van een code action of een `workspace/applyEdit` van de server
+    ApplyEdit { label: String, files: Vec<(PathBuf, Vec<TextEdit>)>, skipped: usize },
     Completion { uid: u64, seq: u64, items: Vec<CItem> },
     Hover { uid: u64, seq: u64, text: String },
     Definition { uid: u64, locs: Vec<Location> },
@@ -381,6 +433,13 @@ enum Pending {
     Definition { uid: u64 },
     Rename,
     Format { uid: u64, rev: u64, save: bool },
+    Locations { uid: u64, nav: Nav },
+    Signature { uid: u64, seq: u64 },
+    CodeActions { uid: u64, seq: u64 },
+    Resolve { title: String },
+    Highlight { uid: u64, rev: u64 },
+    Symbols { seq: u64 },
+    Execute,
 }
 
 enum Incoming {
@@ -399,6 +458,20 @@ struct Server {
     can_format: bool,
     can_range_format: bool,
     can_rename: bool,
+    caps: Caps,
+}
+
+/// Overige mogelijkheden van een server.
+#[derive(Default, Clone)]
+pub struct Caps {
+    pub references: bool,
+    pub implementation: bool,
+    pub signature: bool,
+    pub sig_triggers: Vec<String>,
+    pub code_action: bool,
+    pub code_action_resolve: bool,
+    pub highlight: bool,
+    pub ws_symbol: bool,
 }
 
 impl Server {
@@ -616,6 +689,7 @@ impl Lsp {
             can_format: false,
             can_range_format: false,
             can_rename: false,
+            caps: Caps::default(),
         };
         let root_uri = self.root.as_deref().map(path_to_uri);
         let folders = match (&self.root, &root_uri) {
@@ -652,7 +726,9 @@ impl Lsp {
                 "initializationOptions": init_opts,
                 "capabilities": {
                     "general": {"positionEncodings": ["utf-16"]},
-                    "workspace": {"configuration": true, "workspaceFolders": true, "workspaceEdit": {"documentChanges": true}},
+                    "workspace": {"configuration": true, "workspaceFolders": true, "workspaceEdit": {"documentChanges": true},
+                                  "applyEdit": true, "executeCommand": {"dynamicRegistration": false},
+                                  "symbol": {"dynamicRegistration": false}},
                     "textDocument": {
                         "synchronization": {"didSave": true, "dynamicRegistration": false},
                         "completion": {
@@ -666,6 +742,27 @@ impl Lsp {
                         },
                         "hover": {"contentFormat": ["markdown", "plaintext"]},
                         "definition": {"linkSupport": true},
+                        "references": {"dynamicRegistration": false},
+                        "implementation": {"linkSupport": true},
+                        "documentHighlight": {"dynamicRegistration": false},
+                        "signatureHelp": {
+                            "signatureInformation": {
+                                "documentationFormat": ["markdown", "plaintext"],
+                                "parameterInformation": {"labelOffsetSupport": true},
+                                "activeParameterSupport": true
+                            },
+                            "contextSupport": true
+                        },
+                        "codeAction": {
+                            "codeActionLiteralSupport": {"codeActionKind": {"valueSet": [
+                                "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                                "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"
+                            ]}},
+                            "isPreferredSupport": true,
+                            "disabledSupport": true,
+                            "dataSupport": true,
+                            "resolveSupport": {"properties": ["edit"]}
+                        },
                         "rename": {"prepareSupport": false},
                         "formatting": {"dynamicRegistration": false},
                         "rangeFormatting": {"dynamicRegistration": false},
@@ -807,6 +904,125 @@ impl Lsp {
             .unwrap_or((false, false, false))
     }
 
+    /// Mogelijkheden van de server voor dit (geopende) bestand.
+    pub fn caps_for(&self, path: &Path) -> Caps {
+        if !self.has_doc(path) {
+            return Caps::default();
+        }
+        server_for(path).and_then(|(k, _)| self.servers.get(k)).map(|s| s.caps.clone()).unwrap_or_default()
+    }
+
+    pub fn references(&mut self, path: &Path, pos: (usize, usize), uid: u64) -> bool {
+        if !self.caps_for(path).references {
+            return false;
+        }
+        let Some((key, mut params)) = self.doc_pos(path, pos) else { return false };
+        params["context"] = json!({"includeDeclaration": true});
+        self.request(key, "textDocument/references", params, Pending::Locations { uid, nav: Nav::References });
+        true
+    }
+
+    pub fn implementation(&mut self, path: &Path, pos: (usize, usize), uid: u64) -> bool {
+        if !self.caps_for(path).implementation {
+            return false;
+        }
+        let Some((key, params)) = self.doc_pos(path, pos) else { return false };
+        self.request(key, "textDocument/implementation", params, Pending::Locations { uid, nav: Nav::Implementation });
+        true
+    }
+
+    /// Parameterinfo. `trigger`: getypt triggerteken; `retrigger`: de popup staat al open.
+    pub fn signature_help(&mut self, path: &Path, pos: (usize, usize), uid: u64, seq: u64, trigger: Option<char>, retrigger: bool) -> bool {
+        if !self.caps_for(path).signature {
+            return false;
+        }
+        let Some((key, mut params)) = self.doc_pos(path, pos) else { return false };
+        params["context"] = match trigger {
+            Some(c) => json!({"triggerKind": 2, "triggerCharacter": c.to_string(), "isRetrigger": retrigger}),
+            None if retrigger => json!({"triggerKind": 3, "isRetrigger": true}),
+            None => json!({"triggerKind": 1, "isRetrigger": false}),
+        };
+        self.request(key, "textDocument/signatureHelp", params, Pending::Signature { uid, seq });
+        true
+    }
+
+    /// Quick fixes en refactorings voor een bereik, met de diagnostiek die daar ligt.
+    pub fn code_actions(&mut self, path: &Path, range: ((usize, usize), (usize, usize)), diags: &[Diag], uid: u64, seq: u64) -> bool {
+        if !self.caps_for(path).code_action {
+            return false;
+        }
+        let Some((key, _)) = server_for(path) else { return false };
+        let raw: Vec<Value> = diags.iter().filter_map(|d| d.raw.clone()).collect();
+        let params = json!({
+            "textDocument": {"uri": path_to_uri(path)},
+            "range": {"start": {"line": range.0 .0, "character": range.0 .1}, "end": {"line": range.1 .0, "character": range.1 .1}},
+            "context": {"diagnostics": raw, "triggerKind": 1}
+        });
+        self.request(key, "textDocument/codeAction", params, Pending::CodeActions { uid, seq });
+        true
+    }
+
+    /// Voert een gekozen code action uit: eerst de bewerking (geleverd bij de volgende `poll`),
+    /// dan het commando. Zonder beide wordt de actie eerst bij de server opgevraagd (resolve).
+    pub fn run_code_action(&mut self, a: &CodeAction) {
+        let key = a.key;
+        // een kaal Command
+        if a.raw.get("command").map(|c| c.is_string()).unwrap_or(false) {
+            let raw = a.raw.clone();
+            self.execute(key, &raw);
+            return;
+        }
+        let edit = a.raw.get("edit");
+        let cmd = a.raw.get("command").filter(|c| c.is_object()).cloned();
+        if edit.is_none() && cmd.is_none() {
+            let can_resolve = self.servers.get(key).map(|s| s.caps.code_action_resolve).unwrap_or(false);
+            if can_resolve {
+                self.request(key, "codeAction/resolve", a.raw.clone(), Pending::Resolve { title: a.title.clone() });
+            } else {
+                self.stash.push(Reply::Notice { text: format!("‘{}’ bevat geen bewerking", a.title), error: true });
+            }
+            return;
+        }
+        if let Some(e) = edit {
+            let (files, skipped) = parse_workspace_edit(e);
+            self.stash.push(Reply::ApplyEdit { label: a.title.clone(), files, skipped });
+        }
+        if let Some(c) = cmd {
+            self.execute(key, &c);
+        }
+    }
+
+    fn execute(&mut self, key: &'static str, cmd: &Value) {
+        let Some(name) = cmd.get("command").and_then(|c| c.as_str()) else { return };
+        let args = cmd.get("arguments").cloned().unwrap_or(json!([]));
+        self.request(key, "workspace/executeCommand", json!({"command": name, "arguments": args}), Pending::Execute);
+    }
+
+    /// Andere voorkomens van het symbool onder de cursor.
+    pub fn document_highlight(&mut self, path: &Path, pos: (usize, usize), uid: u64, rev: u64) -> bool {
+        if !self.caps_for(path).highlight {
+            return false;
+        }
+        let Some((key, params)) = self.doc_pos(path, pos) else { return false };
+        self.request(key, "textDocument/documentHighlight", params, Pending::Highlight { uid, rev });
+        true
+    }
+
+    /// Zoekt symbolen in het hele project bij alle draaiende servers die dat kunnen.
+    /// Geeft het aantal gevraagde servers terug.
+    pub fn workspace_symbols(&mut self, query: &str, seq: u64) -> usize {
+        let keys: Vec<&'static str> = self
+            .servers
+            .iter()
+            .filter(|(_, s)| s.caps.ws_symbol || !s.ready)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in &keys {
+            self.request(k, "workspace/symbol", json!({"query": query}), Pending::Symbols { seq });
+        }
+        keys.len()
+    }
+
     pub fn rename(&mut self, path: &Path, pos: (usize, usize), new_name: &str) -> bool {
         let Some((key, mut params)) = self.doc_pos(path, pos) else { return false };
         params["newName"] = json!(new_name);
@@ -917,6 +1133,10 @@ impl Lsp {
                     match &p {
                         Pending::Rename => out.push(Reply::Notice { text: format!("Hernoemen niet mogelijk: {msg}"), error: true }),
                         Pending::Format { .. } => out.push(Reply::Notice { text: format!("Opmaken mislukt: {msg}"), error: true }),
+                        Pending::Resolve { title } => out.push(Reply::Notice { text: format!("‘{title}’ mislukt: {msg}"), error: true }),
+                        Pending::Execute => out.push(Reply::Notice { text: format!("Actie mislukt: {msg}"), error: true }),
+                        Pending::Locations { uid, nav } => out.push(Reply::Locations { uid: *uid, nav: *nav, locs: Vec::new() }),
+                        Pending::CodeActions { uid, seq } => out.push(Reply::CodeActions { uid: *uid, seq: *seq, actions: Vec::new() }),
                         _ => {}
                     }
                     if matches!(p, Pending::Init) {
@@ -940,6 +1160,27 @@ impl Lsp {
                         s.can_format = cap("documentFormattingProvider");
                         s.can_range_format = cap("documentRangeFormattingProvider");
                         s.can_rename = cap("renameProvider");
+                        s.caps = Caps {
+                            references: cap("referencesProvider"),
+                            implementation: cap("implementationProvider"),
+                            signature: cap("signatureHelpProvider"),
+                            sig_triggers: ["triggerCharacters", "retriggerCharacters"]
+                                .iter()
+                                .flat_map(|k| {
+                                    res.pointer(&format!("/capabilities/signatureHelpProvider/{k}"))
+                                        .and_then(|t| t.as_array())
+                                        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
+                                        .unwrap_or_default()
+                                })
+                                .collect(),
+                            code_action: cap("codeActionProvider"),
+                            code_action_resolve: res
+                                .pointer("/capabilities/codeActionProvider/resolveProvider")
+                                .and_then(|b| b.as_bool())
+                                .unwrap_or(false),
+                            highlight: cap("documentHighlightProvider"),
+                            ws_symbol: cap("workspaceSymbolProvider"),
+                        };
                         s.ready = true;
                         s.write(&json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
                         for m in std::mem::take(&mut s.queue) {
@@ -965,6 +1206,35 @@ impl Lsp {
                     Pending::Format { uid, rev, save } => {
                         out.push(Reply::Format { uid, rev, save, edits: parse_edits(&res) });
                     }
+                    Pending::Locations { uid, nav } => {
+                        out.push(Reply::Locations { uid, nav, locs: parse_locations(&res) });
+                    }
+                    Pending::Signature { uid, seq } => {
+                        out.push(Reply::Signature { uid, seq, sig: parse_signature(&res) });
+                    }
+                    Pending::CodeActions { uid, seq } => {
+                        out.push(Reply::CodeActions { uid, seq, actions: parse_code_actions(&res, key) });
+                    }
+                    Pending::Resolve { title } => {
+                        if let Some(e) = res.get("edit") {
+                            let (files, skipped) = parse_workspace_edit(e);
+                            out.push(Reply::ApplyEdit { label: title.clone(), files, skipped });
+                        }
+                        if let Some(c) = res.get("command").filter(|c| c.is_object()) {
+                            self.execute(key, c);
+                        }
+                    }
+                    Pending::Highlight { uid, rev } => {
+                        let ranges = res
+                            .as_array()
+                            .map(|a| a.iter().filter_map(|h| range_of(h.get("range")?)).collect())
+                            .unwrap_or_default();
+                        out.push(Reply::Highlights { uid, rev, ranges });
+                    }
+                    Pending::Symbols { seq } => {
+                        out.push(Reply::Symbols { seq, items: parse_ws_symbols(&res) });
+                    }
+                    Pending::Execute => {}
                 }
             }
             // Verzoek van de server aan ons: altijd antwoorden
@@ -979,6 +1249,12 @@ impl Lsp {
                         None => Value::Null,
                     },
                     "window/showMessageRequest" => Value::Null,
+                    "workspace/applyEdit" => {
+                        let label = v.pointer("/params/label").and_then(|l| l.as_str()).unwrap_or("Bewerking").to_string();
+                        let (files, skipped) = v.pointer("/params/edit").map(parse_workspace_edit).unwrap_or_default();
+                        out.push(Reply::ApplyEdit { label, files, skipped });
+                        json!({"applied": true})
+                    }
                     _ => Value::Null,
                 };
                 if let Some(s) = self.servers.get(key) {
@@ -1090,6 +1366,7 @@ fn parse_diags(list: &Value, key: &str) -> Vec<Diag> {
                             .and_then(|m| m.as_str())
                             .unwrap_or(key)
                             .to_string(),
+                        raw: Some(d.clone()),
                     })
                 })
                 .collect()
@@ -1269,6 +1546,120 @@ fn parse_locations(res: &Value) -> Vec<Location> {
     }
 }
 
+/// UTF-16-offset in `s` → tekenindex.
+pub fn utf16_to_char(s: &str, off16: usize) -> usize {
+    let mut n16 = 0;
+    for (i, c) in s.chars().enumerate() {
+        if n16 >= off16 {
+            return i;
+        }
+        n16 += c.len_utf16();
+    }
+    s.chars().count()
+}
+
+fn doc_text(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(o @ Value::Object(_)) => o.get("value").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn parse_signature(res: &Value) -> Option<Signature> {
+    let sigs = res.get("signatures")?.as_array()?;
+    if sigs.is_empty() {
+        return None;
+    }
+    let index = (res.get("activeSignature").and_then(|x| x.as_u64()).unwrap_or(0) as usize).min(sigs.len() - 1);
+    let s = &sigs[index];
+    let label = s.get("label")?.as_str()?.to_string();
+    let ap = s
+        .get("activeParameter")
+        .or_else(|| res.get("activeParameter"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0) as usize;
+    let params = s.get("parameters").and_then(|p| p.as_array());
+    let active = params.and_then(|p| p.get(ap)).and_then(|p| match p.get("label")? {
+        Value::String(t) if !t.is_empty() => {
+            let b = label.find(t.as_str())?;
+            let a = label[..b].chars().count();
+            Some((a, a + t.chars().count()))
+        }
+        Value::Array(r) if r.len() == 2 => {
+            let a = r[0].as_u64()? as usize;
+            let b = r[1].as_u64()? as usize;
+            Some((utf16_to_char(&label, a), utf16_to_char(&label, b)))
+        }
+        _ => None,
+    });
+    let pdoc = params.and_then(|p| p.get(ap)).map(|p| doc_text(p.get("documentation"))).unwrap_or_default();
+    let sdoc = doc_text(s.get("documentation"));
+    let doc = [pdoc, sdoc].into_iter().filter(|d| !d.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+    Some(Signature { label, active, doc: doc.trim().to_string(), index, count: sigs.len() })
+}
+
+fn parse_code_actions(res: &Value, key: &'static str) -> Vec<CodeAction> {
+    let mut v: Vec<CodeAction> = res
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    Some(CodeAction {
+                        title: x.get("title")?.as_str()?.to_string(),
+                        kind: x.get("kind").and_then(|k| k.as_str()).unwrap_or("").to_string(),
+                        preferred: x.get("isPreferred").and_then(|b| b.as_bool()).unwrap_or(false),
+                        disabled: x.pointer("/disabled/reason").and_then(|r| r.as_str()).map(String::from),
+                        key,
+                        raw: x.clone(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // voorkeursacties en quick fixes eerst, uitgeschakelde achteraan
+    v.sort_by_key(|a| (a.disabled.is_some(), !a.preferred, !a.kind.starts_with("quickfix")));
+    v
+}
+
+fn parse_ws_symbols(res: &Value) -> Vec<WsSymbol> {
+    res.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| {
+                    let loc = x.get("location")?;
+                    let path = uri_to_path(loc.get("uri")?.as_str()?)?;
+                    let pos = loc.get("range").and_then(range_of).map(|r| r.0).unwrap_or((0, 0));
+                    Some(WsSymbol {
+                        name: x.get("name")?.as_str()?.to_string(),
+                        kind: x.get("kind").and_then(|k| k.as_u64()).unwrap_or(0) as u8,
+                        container: x.get("containerName").and_then(|c| c.as_str()).unwrap_or("").to_string(),
+                        path,
+                        pos,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Korte letter voor een LSP SymbolKind.
+pub fn symbol_badge(k: u8) -> &'static str {
+    match k {
+        5 => "c",
+        6 | 9 => "m",
+        12 => "f",
+        7 | 8 => "p",
+        11 => "I",
+        10 => "E",
+        23 => "s",
+        13 => "v",
+        14 => "k",
+        2 | 3 | 4 => "n",
+        _ => "·",
+    }
+}
+
 /// Verwijdert snippet-syntaxis (`$1`, `${2:naam}`, `$0`). Geeft de tekst en de
 /// cursorpositie (tekenindex) van de eerste tabstop terug.
 pub fn strip_snippet(s: &str) -> (String, Option<usize>) {
@@ -1367,6 +1758,57 @@ pub fn kind_badge(k: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_parsing() {
+        // parameter als string
+        let r = json!({"signatures": [{"label": "foo(int $a, string $b): void", "parameters": [{"label": "int $a"}, {"label": "string $b", "documentation": "De naam"}]}],
+                       "activeSignature": 0, "activeParameter": 1});
+        let s = parse_signature(&r).unwrap();
+        assert_eq!(s.active, Some((12, 21)));
+        assert_eq!(s.doc, "De naam");
+        assert_eq!((s.index, s.count), (0, 1));
+        // parameter als utf16-offsets, actieve parameter per signatuur, ook na een emoji
+        let r = json!({"signatures": [{"label": "a()"}, {"label": "f(😀, x)", "parameters": [{"label": [2, 4]}, {"label": [6, 7]}], "activeParameter": 1}],
+                       "activeSignature": 1});
+        let s = parse_signature(&r).unwrap();
+        assert_eq!(s.label, "f(😀, x)");
+        assert_eq!(s.active, Some((5, 6)));
+        assert_eq!((s.index, s.count), (1, 2));
+        assert!(parse_signature(&json!({"signatures": []})).is_none());
+        assert!(parse_signature(&Value::Null).is_none());
+        assert_eq!(utf16_to_char("a😀b", 3), 2);
+    }
+
+    #[test]
+    fn code_action_parsing() {
+        let r = json!([
+            {"title": "Organize imports", "kind": "source.organizeImports", "edit": {}},
+            {"title": "Uitgeschakeld", "kind": "quickfix", "disabled": {"reason": "kan niet"}},
+            {"title": "Import Foo", "kind": "quickfix", "isPreferred": true, "edit": {"changes": {}}},
+            {"title": "Kaal commando", "command": "x.y", "arguments": [1]},
+        ]);
+        let v = parse_code_actions(&r, "php");
+        let titles: Vec<&str> = v.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, ["Import Foo", "Organize imports", "Kaal commando", "Uitgeschakeld"]);
+        assert_eq!(v[3].disabled.as_deref(), Some("kan niet"));
+        assert!(parse_code_actions(&Value::Null, "php").is_empty());
+    }
+
+    #[test]
+    fn workspace_symbol_parsing() {
+        let uri = if cfg!(windows) { "file:///c%3A/p/a.php" } else { "file:///p/a.php" };
+        let r = json!([
+            {"name": "Foo", "kind": 5, "containerName": "App", "location": {"uri": uri, "range": {"start": {"line": 3, "character": 6}, "end": {"line": 3, "character": 9}}}},
+            {"name": "bar", "kind": 12, "location": {"uri": uri}},
+            {"name": "kapot"},
+        ]);
+        let v = parse_ws_symbols(&r);
+        assert_eq!(v.len(), 2);
+        assert_eq!((v[0].name.as_str(), v[0].container.as_str(), v[0].pos), ("Foo", "App", (3, 6)));
+        assert_eq!(v[1].pos, (0, 0));
+        assert_eq!(symbol_badge(5), "c");
+    }
 
     #[test]
     fn positions() {
@@ -1484,6 +1926,53 @@ mod tests {
                 let d = d.unwrap();
                 assert_eq!(d[0].line, 1);
                 assert_eq!(git_key(&d[0].path), git_key(&p));
+            }
+            // gebruik, markeren, parameterinfo en quick fixes (php en ts: `hallo` in regel 1 en 4)
+            if key != "css" {
+                let caps = l.caps_for(&p);
+                println!("[{key}] refs {} impl {} sig {} {:?} acties {} markeren {} symbolen {}",
+                    caps.references, caps.implementation, caps.signature, caps.sig_triggers, caps.code_action, caps.highlight, caps.ws_symbol);
+                l.references(&p, (1, 10), 1);
+                l.document_highlight(&p, (1, 10), 1, 7);
+                l.signature_help(&p, (4, 6), 1, 3, Some('('), false);
+                l.code_actions(&p, ((3, 0), (3, 5)), &l.diags_for(&p).to_vec(), 1, 4);
+                l.workspace_symbols("hallo", 5);
+                let t = std::time::Instant::now();
+                let (mut refs, mut hl, mut sig, mut acts, mut syms) = (None, None, None, None, None);
+                while t.elapsed() < std::time::Duration::from_secs(10)
+                    && (refs.is_none() || hl.is_none() || sig.is_none() || acts.is_none() || syms.is_none())
+                {
+                    for r in l.poll() {
+                        match r {
+                            Reply::Locations { locs, .. } => refs = Some(locs),
+                            Reply::Highlights { ranges, rev, .. } => hl = Some((rev, ranges)),
+                            Reply::Signature { sig: s, .. } => sig = Some(s),
+                            Reply::CodeActions { actions, .. } => acts = Some(actions),
+                            Reply::Symbols { items, .. } => syms = Some(items),
+                            _ => {}
+                        }
+                    }
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+                println!("[{key}] gebruik {refs:?}\n[{key}] markeren {hl:?}\n[{key}] parameterinfo {sig:?}");
+                println!("[{key}] acties {:?}", acts.as_ref().map(|a| a.iter().map(|x| &x.title).collect::<Vec<_>>()));
+                println!("[{key}] symbolen {:?}", syms.as_ref().map(|a| a.iter().map(|x| &x.name).collect::<Vec<_>>()));
+                if caps.references {
+                    assert!(refs.unwrap().len() >= 2, "definitie en aanroep verwacht");
+                }
+                if caps.highlight {
+                    let (rev, r) = hl.unwrap();
+                    assert_eq!(rev, 7);
+                    assert!(r.len() >= 2);
+                }
+                if caps.signature {
+                    let s = sig.unwrap().expect("parameterinfo verwacht");
+                    assert!(s.label.contains('x'), "{}", s.label);
+                    assert!(s.active.is_some());
+                }
+                if caps.ws_symbol {
+                    assert!(syms.unwrap().iter().any(|x| x.name.contains("hallo")));
+                }
             }
             // hernoemen: hallo → groet (definitie + aanroep); Intelephense doet dit alleen met licentie
             if key != "css" && !l.caps(&p).2 {

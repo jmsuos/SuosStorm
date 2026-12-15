@@ -42,6 +42,8 @@ pub struct Theme {
 
     // UI
     pub mark_bg: Color32,
+    /// achtergrond van het symbool onder de cursor en zijn andere voorkomens (documentHighlight)
+    pub sym_mark: Color32,
     pub selection: Color32,
     pub accent: Color32,
     pub accent2: Color32,
@@ -108,6 +110,7 @@ pub const VICE: Theme = Theme {
     meta: c(0xF9E27D),
     punct: c(0xB9AEE0),
     mark_bg: c(0x5B2559),
+    sym_mark: c(0x2E2560),
     selection: c(0x4B2A7E),
     accent: c(0xFF4FA3),
     accent2: c(0x2DE2E6),
@@ -169,6 +172,7 @@ pub const NEON: Theme = Theme {
     meta: c(0xFFE14D),
     punct: c(0x9AA8D0),
     mark_bg: c(0x3B1752),
+    sym_mark: c(0x1A2B4A),
     selection: c(0x1F3266),
     accent: c(0x00F0FF),
     accent2: c(0xFF2BD6),
@@ -230,6 +234,7 @@ pub const OCEAN: Theme = Theme {
     meta: c(0x9A6A00),
     punct: c(0x5E4E6A),
     mark_bg: c(0xFFE08A),
+    sym_mark: c(0xDCEBF7),
     selection: c(0xFFC9E3),
     accent: c(0xE0338A),
     accent2: c(0x00A3AD),
@@ -291,6 +296,7 @@ pub const DARCULA: Theme = Theme {
     meta: c(0xBBB529),
     punct: c(0xA9B7C6),
     mark_bg: c(0x32593D),
+    sym_mark: c(0x344134),
     selection: c(0x214283),
     accent: c(0x4A9EFF),
     accent2: c(0x9B6BFF),
