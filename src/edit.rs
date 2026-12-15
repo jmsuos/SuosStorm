@@ -633,6 +633,81 @@ pub fn apply_edits(s: &mut String, edits: &[(usize, usize, String)], track: usiz
     pos
 }
 
+/// Hoe een lokale variabele gedeclareerd wordt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarStyle {
+    /// `$naam = …;`
+    Php,
+    /// `const naam = …;`
+    Js,
+    /// `naam = …`
+    Python,
+    /// `let naam = …;`
+    Rust,
+}
+
+/// Naamvoorstel voor een uitdrukking: het laatste woord (zonder `get`), anders `waarde`.
+pub fn suggest_name(expr: &str) -> String {
+    let words: Vec<&str> = expr
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|w| w.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false))
+        .collect();
+    let Some(w) = words.last() else { return "waarde".into() };
+    let w = w.strip_prefix("get").filter(|r| r.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)).unwrap_or(w);
+    let mut c = w.chars();
+    let first = c.next().map(|f| f.to_lowercase().to_string()).unwrap_or_default();
+    let n = format!("{first}{}", c.as_str());
+    if n.is_empty() || matches!(n.as_str(), "new" | "this" | "self" | "true" | "false" | "null") {
+        "waarde".into()
+    } else {
+        n
+    }
+}
+
+/// Zet de selectie (char-indices, op één regel) in een nieuwe variabele op de regel erboven.
+/// Geeft de char-index van de naam in de declaratie terug (om daarna te hernoemen).
+pub fn extract_variable(t: &mut String, lo: usize, hi: usize, style: VarStyle) -> Option<usize> {
+    let (b0, b1) = (byte_at(t, lo.min(hi)), byte_at(t, lo.max(hi)));
+    let expr = t[b0..b1].trim().to_string();
+    if expr.is_empty() || expr.contains('\n') {
+        return None;
+    }
+    let expr = expr.trim_end_matches(';').trim().to_string();
+    let base = suggest_name(&expr);
+    let mut name = base.clone();
+    let mut n = 2;
+    let taken = |nm: &str| {
+        let m = Query { text: nm.to_string(), case: true, word: true, regex: false };
+        m.matcher().map(|m| !m.find_all(t).is_empty()).unwrap_or(false)
+    };
+    while taken(&name) {
+        name = format!("{base}{n}");
+        n += 1;
+    }
+    let var = if style == VarStyle::Php { format!("${name}") } else { name.clone() };
+    let line_start = t[..b0].rfind('\n').map(|p| p + 1).unwrap_or(0);
+    let indent: String = t[line_start..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let decl = match style {
+        VarStyle::Php => format!("{indent}{var} = {expr};\n"),
+        VarStyle::Js => format!("{indent}const {var} = {expr};\n"),
+        VarStyle::Python => format!("{indent}{var} = {expr}\n"),
+        VarStyle::Rust => format!("{indent}let {var} = {expr};\n"),
+    };
+    // eerst de selectie vervangen (die ligt achter het invoegpunt), dan de declaratie invoegen
+    let (s0, s1) = {
+        // alleen het niet-witruimte-deel van de selectie vervangen
+        let sel = &t[b0..b1];
+        let lead = sel.len() - sel.trim_start().len();
+        let trail = sel.len() - sel.trim_end().len();
+        let semi = if sel.trim().ends_with(';') && !sel.trim().trim_end_matches(';').is_empty() { sel.trim_end().len() - sel.trim_end().trim_end_matches(';').len() } else { 0 };
+        (b0 + lead, b1 - trail - semi)
+    };
+    t.replace_range(s0..s1, &var);
+    t.insert_str(line_start, &decl);
+    let name_byte = line_start + decl.find(&var).unwrap_or(indent.len());
+    Some(char_at(t, name_byte))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,6 +917,34 @@ mod tests {
         assert_eq!(seen[3], "\"a b\", x");
         assert_eq!(seen[4], "(\"a b\", x)");
         assert_eq!(seen.last().unwrap(), s);
+    }
+
+    #[test]
+    fn extracting() {
+        assert_eq!(suggest_name("$user->getNaam()"), "naam");
+        assert_eq!(suggest_name("prijs * 1.21"), "prijs");
+        assert_eq!(suggest_name("42"), "waarde");
+        assert_eq!(suggest_name("new Foo()"), "foo");
+        let mut t = String::from("<?php\nfunction f($user) {\n    echo strtoupper($user->getNaam());\n}\n");
+        let lo = t.find("$user->getNaam()").unwrap();
+        let hi = lo + "$user->getNaam()".len();
+        let (lo, hi) = (char_at(&t, lo), char_at(&t, hi));
+        let at = extract_variable(&mut t, lo, hi, VarStyle::Php).unwrap();
+        assert_eq!(t, "<?php\nfunction f($user) {\n    $naam = $user->getNaam();\n    echo strtoupper($naam);\n}\n");
+        assert_eq!(t.chars().skip(at).take(5).collect::<String>(), "$naam");
+        // naam bestaat al: nummer erachter; puntkomma in de selectie blijft staan
+        let mut j = String::from("const naam = 1;\nlog(a.naam + 1);\n");
+        let s0 = j.find("a.naam + 1").unwrap();
+        extract_variable(&mut j, s0, s0 + "a.naam + 1".len(), VarStyle::Js).unwrap();
+        assert_eq!(j, "const naam = 1;\nconst naam2 = a.naam + 1;\nlog(naam2);\n");
+        let mut py = String::from("def f(x):\n    return x * 2\n");
+        let s0 = py.find("x * 2").unwrap();
+        extract_variable(&mut py, s0, s0 + 5, VarStyle::Python).unwrap();
+        assert_eq!(py, "def f(x):\n    x2 = x * 2\n    return x2\n");
+        // meerdere regels of leeg: niet
+        let mut m = String::from("a(\n1)");
+        assert!(extract_variable(&mut m, 0, 4, VarStyle::Js).is_none());
+        assert!(extract_variable(&mut m, 1, 1, VarStyle::Js).is_none());
     }
 
     #[test]
