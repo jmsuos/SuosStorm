@@ -16,10 +16,10 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Code folding** | Pijltjes in de kantlijn (klik om in of uit te klappen), `Ctrl+Shift+-` / `Ctrl+Shift+=` voor het blok bij de cursor, `Ctrl+Alt+-` / `Ctrl+Alt+=` voor alles. Werkt op accolades, HTML-tags, commentaar, inspringing (Python/YAML) en Markdown-koppen. |
 | **Syntax highlighting** | PHP (inclusief gemengd met HTML), JavaScript, TypeScript, HTML/Vue/Twig (met `<script>`/`<style>`), CSS/SCSS, Rust, Python, JSON, SQL, Markdown, YAML, TOML/INI, Shell/Batch/Dockerfile, C-familie (C/C++/Java/C#/Go/Kotlin). Eigen highlighter, geen dependencies. |
 | **Structuur** | Klassen, interfaces, traits, enums, functies en methodes (PHP/JS/TS/Rust/Python/C), CSS-selectors en Markdown-koppen. Klik om te springen. |
-| **Overal zoeken** | `Shift Shift`: fuzzy bestanden, `>` acties, `@` symbolen, `:regel[:kolom]`. |
+| **Overal zoeken** | `Shift Shift`: fuzzy bestanden, `>` acties, `@` symbolen in het bestand, `#` symbolen in het project (via de taalserver), `:regel[:kolom]`. |
 | **Zoeken/vervangen** | In bestand (`Ctrl+F` / `Ctrl+R`) met live markering, en in het hele project (`Ctrl+Shift+F` / `Ctrl+Shift+R`). Opties: hoofdlettergevoelig (`Aa`), hele woorden (`W`) en reguliere expressies (`.*`, met `$1` in de vervangtekst). |
 | **Aanvullen** | Via de taalserver (methodes, klassen, functies, auto-import) plus woorden uit het document en taal-keywords; automatisch tijdens typen (ook na `->`, `::`, `.`) of met `Ctrl+Spatie`. |
-| **Taalservers (LSP)** | Slimme aanvulling, foutcontrole (golflijnen, kantlijn, paneel *Problemen*), documentatie bij hover of `Ctrl+Q` en ga-naar-definitie (`Ctrl+B` / `Ctrl+klik`). PHP (Intelephense), JavaScript/TypeScript, HTML/XHTML, CSS/SCSS/Less, JSON, Python (Pyright), XML (LemMinX) en Rust (rust-analyzer). Installeren en instellen via *Instellingen → Taalservers*. |
+| **Taalservers (LSP)** | Slimme aanvulling, foutcontrole (golflijnen, kantlijn, paneel *Problemen*), documentatie bij hover of `Ctrl+Q`, ga-naar-definitie (`Ctrl+B` / `Ctrl+klik`), ga naar implementatie (`Ctrl+Alt+B`), gebruik zoeken (`Alt+F7`, zonder server tekstueel op heel woord), parameterinfo tijdens typen of met `Ctrl+P`, quick fixes en refactorings (`Alt+Enter`), markeren van het symbool onder de cursor en symbolen in het hele project (`#` in *Overal zoeken*, `Ctrl+Alt+Shift+N`). PHP (Intelephense), JavaScript/TypeScript, HTML/XHTML, CSS/SCSS/Less, JSON, Python (Pyright), XML (LemMinX) en Rust (rust-analyzer). Installeren en instellen via *Instellingen → Taalservers*. |
 | **Foutcontrole zonder server** | Ingebouwde controle voor XML/XHTML/SVG (well-formedness, entiteiten, attributen) en HTML (niet-gesloten of verkeerd geneste tags, dubbele attributen). |
 | **Git** | Gewijzigde bestanden gekleurd in de projectboom, wijzigingsmarkeringen in de kantlijn, paneel *Git* met verschillen, commit (en push), pull, push, terugdraaien, branches wisselen en aanmaken (statusbalk). |
 | **Debugger (PHP en Node.js)** | PHP via Xdebug, JavaScript via de Node.js-inspector. Breakpoints (klik in de kantlijn of `Ctrl+F8`), *Bestand debuggen* (`Shift+F9`, voor .php en .js), *Luisteren* voor PHP-verzoeken uit de browser of Docker, *Node koppelen* voor een proces dat met `node --inspect` draait, stappen (`F7` / `F8` / `Shift+F8`), hervatten (`F9`), call stack, variabelen (uitklapbaar), expressies evalueren en de waarde van een variabele bij hover. Padkoppelingen voor servers en containers. |
@@ -87,6 +87,7 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Actie zoeken | `Ctrl+Shift+A` |
 | Bestandsstructuur | `Ctrl+F12` |
 | Recente bestanden | `Ctrl+E` |
+| Symbool in project | `Ctrl+Alt+Shift+N` |
 | Ga naar regel | `Ctrl+G` |
 | Zoeken / vervangen | `Ctrl+F` / `Ctrl+R` |
 | Zoeken / vervangen in project | `Ctrl+Shift+F` / `Ctrl+Shift+R` |
@@ -97,6 +98,10 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Commentaar | `Ctrl+/` |
 | Aanvullen | `Ctrl+Spatie` |
 | Ga naar definitie | `Ctrl+B`, `Ctrl+klik` |
+| Ga naar implementatie | `Ctrl+Alt+B` |
+| Gebruik zoeken | `Alt+F7` |
+| Parameterinfo | `Ctrl+P` |
+| Quick fixes en acties | `Alt+Enter` |
 | Snelle documentatie | `Ctrl+Q` |
 | Volgend / vorig probleem | `F2` / `Shift+F2` |
 | Problemen / Git | `Alt+6` / `Alt+0` |

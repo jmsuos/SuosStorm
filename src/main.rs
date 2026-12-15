@@ -260,6 +260,11 @@ enum Action {
     MoveLineDown,
     ExpandSelection,
     ShrinkSelection,
+    FindUsages,
+    GotoImplementation,
+    ParameterInfo,
+    ShowIntentions,
+    GotoSymbol,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -279,7 +284,8 @@ const ALL_ACTIONS: &[Action] = &[
     Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug, Action::RenameSymbol,
     Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
     Action::FoldExpandAll, Action::NextTheme, Action::MoveLineUp, Action::MoveLineDown,
-    Action::ExpandSelection, Action::ShrinkSelection,
+    Action::ExpandSelection, Action::ShrinkSelection, Action::FindUsages, Action::GotoImplementation,
+    Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol,
 ];
 
 impl Action {
@@ -357,6 +363,11 @@ impl Action {
             Action::MoveLineDown => "Regel omlaag verplaatsen",
             Action::ExpandSelection => "Selectie uitbreiden",
             Action::ShrinkSelection => "Selectie verkleinen",
+            Action::FindUsages => "Gebruik zoeken",
+            Action::GotoImplementation => "Ga naar implementatie",
+            Action::ParameterInfo => "Parameterinfo",
+            Action::ShowIntentions => "Quick fixes en acties…",
+            Action::GotoSymbol => "Symbool zoeken in project…",
         }
     }
 
@@ -422,6 +433,11 @@ impl Action {
             Action::MoveLineDown => "Alt+Shift+↓",
             Action::ExpandSelection => "Ctrl+W",
             Action::ShrinkSelection => "Ctrl+Shift+W",
+            Action::FindUsages => "Alt+F7",
+            Action::GotoImplementation => "Ctrl+Alt+B",
+            Action::ParameterInfo => "Ctrl+P",
+            Action::ShowIntentions => "Alt+Enter",
+            Action::GotoSymbol => "Ctrl+Alt+Shift+N",
             _ => "",
         }
     }
@@ -535,6 +551,8 @@ enum PTarget {
     File(PathBuf),
     Action(Action),
     Line(usize, usize),
+    /// bestand op een LSP-positie (regel, utf16-kolom)
+    Lsp(PathBuf, usize, usize),
 }
 
 #[derive(Clone)]
@@ -565,6 +583,8 @@ struct FindInFiles {
     word: bool,
     regex: bool,
     show_replace: bool,
+    /// kop voor resultaten die niet uit een tekstzoekopdracht komen (gebruik, implementaties)
+    label: Option<String>,
     results: Vec<project::Hit>,
     rx: Option<Receiver<Vec<project::Hit>>>,
     focus: bool,
@@ -733,6 +753,22 @@ struct SuosStorm {
     completion: Option<Completion>,
     /// Selectie uitbreiden: (tab-uid, eerdere selecties, laatst gezette selectie)
     sel_hist: (u64, Vec<(usize, usize)>, (usize, usize)),
+    /// parameterinfo: (tab-uid, signatuur); gevraagd: (tab-uid, volgnummer)
+    sig: Option<(u64, lsp::Signature)>,
+    sig_seq: u64,
+    sig_want: Option<(u64, u64)>,
+    /// quick fixes: popup (tab-uid, acties, selectie); gevraagd: (tab-uid, volgnummer)
+    actions: Option<(u64, Vec<lsp::CodeAction>, usize)>,
+    act_seq: u64,
+    act_want: Option<(u64, u64)>,
+    /// symbool onder de cursor: (tab-uid, rev, bereiken als (regel, tekenkolom))
+    doc_hl: Option<(u64, u64, Vec<((usize, usize), (usize, usize))>)>,
+    /// laatste cursorstand voor documentHighlight: (uid, rev, cursor, sinds, verstuurd)
+    doc_hl_req: (u64, u64, usize, f64, bool),
+    /// projectsymbolen: (volgnummer, zoekterm, resultaten)
+    ws_syms: (u64, String, Vec<lsp::WsSymbol>),
+    /// woord waarvoor gebruik/implementaties gezocht worden
+    nav_word: String,
     dialog: Option<Dialog>,
     pending: Vec<Action>,
     pending_project: Option<PathBuf>,
@@ -1246,6 +1282,16 @@ impl SuosStorm {
             bottom: Bottom::Terminal,
             completion: None,
             sel_hist: (0, Vec::new(), (0, 0)),
+            sig: None,
+            sig_seq: 0,
+            sig_want: None,
+            actions: None,
+            act_seq: 0,
+            act_want: None,
+            doc_hl: None,
+            doc_hl_req: (0, 0, 0, 0.0, true),
+            ws_syms: (0, String::new(), Vec::new()),
+            nav_word: String::new(),
             dialog: None,
             pending: Vec::new(),
             pending_project: None,
@@ -1687,6 +1733,11 @@ impl SuosStorm {
             Action::MoveLineDown => self.editor_op(ctx, Op::MoveDown),
             Action::ExpandSelection => self.expand_selection(ctx, true),
             Action::ShrinkSelection => self.expand_selection(ctx, false),
+            Action::FindUsages => self.find_usages(ctx),
+            Action::GotoImplementation => self.goto_implementation(),
+            Action::ParameterInfo => self.param_info(None, false),
+            Action::ShowIntentions => self.show_intentions(ctx),
+            Action::GotoSymbol => self.open_palette("#"),
             Action::DeleteLine => self.editor_op(ctx, Op::DeleteLine),
             Action::ToggleComment => self.editor_op(ctx, Op::Comment),
             Action::Complete => self.open_completion(ctx),
@@ -2336,7 +2387,8 @@ impl SuosStorm {
     }
 
     /// Wijzigingen van de taalserver toepassen: open tabs in het geheugen, andere bestanden op schijf.
-    fn apply_workspace_edit(&mut self, files: Vec<(PathBuf, Vec<lsp::TextEdit>)>, skipped: usize) {
+    /// Past een WorkspaceEdit toe. `label`: naam van de code action (`None` = hernoemen).
+    fn apply_workspace_edit(&mut self, files: Vec<(PathBuf, Vec<lsp::TextEdit>)>, skipped: usize, label: Option<&str>) {
         let (mut nfiles, mut nedits) = (0, 0);
         let mut errors: Vec<String> = Vec::new();
         for (path, edits) in files {
@@ -2379,6 +2431,15 @@ impl SuosStorm {
             }
             nfiles += 1;
             nedits += edits.len();
+        }
+        if let Some(label) = label {
+            if !errors.is_empty() {
+                self.set_status(format!("{label}: deels mislukt: {}", errors.join("; ")), true);
+            } else if nedits > 0 {
+                self.set_status(format!("{label}: {nedits} wijziging(en) in {nfiles} bestand(en)"), false);
+            }
+            self.tree_cache.clear();
+            return;
         }
         if !errors.is_empty() {
             self.set_status(format!("Hernoemen deels mislukt: {}", errors.join("; ")), true);
@@ -2578,7 +2639,45 @@ impl SuosStorm {
                     }
                 }
                 lsp::Reply::Notice { text, error } => self.set_status(text, error),
-                lsp::Reply::Rename { files, skipped } => self.apply_workspace_edit(files, skipped),
+                lsp::Reply::Rename { files, skipped } => self.apply_workspace_edit(files, skipped, None),
+                lsp::Reply::ApplyEdit { label, files, skipped } => self.apply_workspace_edit(files, skipped, Some(&label)),
+                lsp::Reply::Locations { uid, nav, locs } => {
+                    if self.tabs.get(self.active).map(|t| t.uid) == Some(uid) {
+                        self.show_locations(nav, locs);
+                    }
+                }
+                lsp::Reply::Signature { uid, seq, sig } => {
+                    if self.sig_want == Some((uid, seq)) {
+                        self.sig = sig.map(|s| (uid, s));
+                    }
+                }
+                lsp::Reply::CodeActions { uid, seq, actions } => {
+                    if self.act_want == Some((uid, seq)) {
+                        self.act_want = None;
+                        if actions.is_empty() {
+                            self.set_status("Geen quick fixes of acties op deze plek", false);
+                        } else {
+                            self.close_completion();
+                            self.actions = Some((uid, actions, 0));
+                        }
+                    }
+                }
+                lsp::Reply::Highlights { uid, rev, ranges } => {
+                    if let Some(t) = self.tabs.iter().find(|t| t.uid == uid && t.rev == rev) {
+                        let pm = lsp::PosMap::new(&t.text);
+                        let conv = |p: (usize, usize)| edit::line_col(&t.text, pm.to_char(p));
+                        let r: Vec<_> = ranges.into_iter().map(|(a, b)| (conv(a), conv(b))).collect();
+                        self.doc_hl = (!r.is_empty()).then_some((uid, rev, r));
+                    }
+                }
+                lsp::Reply::Symbols { seq, items } => {
+                    if seq == self.ws_syms.0 {
+                        self.ws_syms.2.extend(items);
+                        if self.palette.open && self.palette.query.trim_start().starts_with('#') {
+                            self.palette.last_query = None;
+                        }
+                    }
+                }
                 lsp::Reply::Format { uid, rev, save, edits } => {
                     // `save` = antwoord op "opmaken bij opslaan" dat te laat kwam: negeren
                     if !save {
@@ -2601,6 +2700,219 @@ impl SuosStorm {
                 self.focus_editor = true;
             }
         }
+    }
+
+    /// Woord onder de cursor van de actieve tab: (tekenindex cursor, woord).
+    fn word_at_cursor(&self) -> Option<(usize, String)> {
+        let t = self.tabs.get(self.active)?;
+        let ci = t.sel.1;
+        let b = edit::byte_at(&t.text, ci);
+        let w = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let st = t.text[..b].char_indices().rev().take_while(|(_, c)| w(*c)).last().map(|(i, _)| i).unwrap_or(b);
+        let en = t.text[b..].char_indices().find(|(_, c)| !w(*c)).map(|(i, _)| b + i).unwrap_or(t.text.len());
+        let word = t.text[st..en].to_string();
+        (!word.is_empty()).then_some((ci, word))
+    }
+
+    /// Alt+F7: gebruik van het symbool onder de cursor (via de taalserver, anders tekstzoeken op heel woord).
+    fn find_usages(&mut self, ctx: &egui::Context) {
+        let Some((ci, word)) = self.word_at_cursor() else {
+            self.set_status("Zet de cursor op een symbool", false);
+            return;
+        };
+        let t = &self.tabs[self.active];
+        let (uid, pos, path) = (t.uid, lsp::to_lsp_pos(&t.text, ci), t.path.clone());
+        self.lsp_sync(Some(self.active));
+        self.nav_word = word.clone();
+        if path.as_ref().map(|p| self.lsp.references(p, pos, uid)).unwrap_or(false) {
+            self.set_status(format!("Gebruik van ‘{word}’ zoeken…"), false);
+            return;
+        }
+        // zonder taalserver: hele woorden, hoofdlettergevoelig in het hele project
+        self.fif.query = word;
+        self.fif.case = true;
+        self.fif.word = true;
+        self.fif.regex = false;
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Find;
+        self.fif_run(ctx);
+        self.set_status("Geen taalserver voor gebruik zoeken; tekstueel gezocht op heel woord", false);
+    }
+
+    /// Ctrl+Alt+B: implementaties van een interface/abstracte methode.
+    fn goto_implementation(&mut self) {
+        let Some((ci, word)) = self.word_at_cursor() else { return };
+        let t = &self.tabs[self.active];
+        let (uid, pos, path) = (t.uid, lsp::to_lsp_pos(&t.text, ci), t.path.clone());
+        self.lsp_sync(Some(self.active));
+        self.nav_word = word;
+        if !path.as_ref().map(|p| self.lsp.implementation(p, pos, uid)).unwrap_or(false) {
+            self.set_status("De taalserver van dit bestand kan geen implementaties zoeken", false);
+        }
+    }
+
+    /// Toont LSP-locaties: één implementatie direct openen, anders een lijst in het zoekpaneel.
+    fn show_locations(&mut self, nav: lsp::Nav, mut locs: Vec<lsp::Location>) {
+        let what = match nav {
+            lsp::Nav::References => "gebruik",
+            lsp::Nav::Implementation => "implementaties",
+        };
+        if locs.is_empty() {
+            self.set_status(format!("Geen {what} gevonden voor ‘{}’", self.nav_word), false);
+            return;
+        }
+        if nav == lsp::Nav::Implementation && locs.len() == 1 {
+            let l = locs.remove(0);
+            self.goto_lsp(&l.path, l.line, l.col);
+            return;
+        }
+        locs.sort_by(|a, b| (git::path_key(&a.path), a.line, a.col).cmp(&(git::path_key(&b.path), b.line, b.col)));
+        locs.dedup_by(|a, b| git::path_key(&a.path) == git::path_key(&b.path) && a.line == b.line && a.col == b.col);
+        // regeltekst uit open tabs of van schijf
+        let mut texts: HashMap<PathBuf, String> = HashMap::new();
+        let mut hits = Vec::new();
+        for l in &locs {
+            let text = texts.entry(l.path.clone()).or_insert_with(|| {
+                self.tabs
+                    .iter()
+                    .find(|t| t.path.as_deref().map(git::path_key) == Some(git::path_key(&l.path)))
+                    .map(|t| t.text.clone())
+                    .or_else(|| std::fs::read(&l.path).ok().map(|b| String::from_utf8_lossy(&b).replace("\r\n", "\n")))
+                    .unwrap_or_default()
+            });
+            let line = text.lines().nth(l.line).unwrap_or("");
+            hits.push(project::Hit {
+                path: l.path.clone(),
+                line: l.line,
+                col: lsp::utf16_to_char(line, l.col),
+                text: line.trim().chars().take(200).collect(),
+            });
+        }
+        let files: HashSet<&PathBuf> = hits.iter().map(|h| &h.path).collect();
+        let label = format!("{} {what} van ‘{}’ in {} bestand(en)", hits.len(), self.nav_word, files.len());
+        self.fif.label = Some(label.clone());
+        self.fif.rx = None;
+        self.fif.results = hits;
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Find;
+        self.set_status(label, false);
+    }
+
+    /// Parameterinfo opvragen. `trigger`: net getypt triggerteken; `retrigger`: popup staat open.
+    fn param_info(&mut self, trigger: Option<char>, retrigger: bool) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(path) = t.path.clone() else { return };
+        let (uid, pos) = (t.uid, lsp::to_lsp_pos(&t.text, t.sel.1));
+        self.lsp_sync(Some(self.active));
+        self.sig_seq += 1;
+        if self.lsp.signature_help(&path, pos, uid, self.sig_seq, trigger, retrigger) {
+            self.sig_want = Some((uid, self.sig_seq));
+        } else if trigger.is_none() && !retrigger {
+            self.set_status("Geen parameterinfo: de taalserver van dit bestand ondersteunt dat niet", false);
+        }
+    }
+
+    /// Na typen: parameterinfo openen bij een triggerteken, of bijwerken als hij al open staat.
+    fn param_info_after_edit(&mut self) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(path) = t.path.as_deref() else { return };
+        let b = edit::byte_at(&t.text, t.sel.1);
+        let prev = t.text[..b].chars().next_back();
+        let caps = self.lsp.caps_for(path);
+        if !caps.signature {
+            return;
+        }
+        let trig = prev.filter(|c| caps.sig_triggers.iter().any(|s| s.ends_with(*c)));
+        let open = self.sig.as_ref().map(|s| s.0) == Some(t.uid);
+        if trig.is_some() || open {
+            self.param_info(trig, open);
+        }
+    }
+
+    /// Alt+Enter: quick fixes en refactorings op de cursor of selectie.
+    fn show_intentions(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(path) = t.path.clone() else { return };
+        let (a, b) = get_sel(ctx, t.editor_id()).unwrap_or(t.sel);
+        let (lo, hi) = (a.min(b), a.max(b));
+        let range = (lsp::to_lsp_pos(&t.text, lo), lsp::to_lsp_pos(&t.text, hi));
+        let uid = t.uid;
+        // diagnostiek die het bereik raakt (of op de regel van de cursor ligt)
+        let diags: Vec<lsp::Diag> = self
+            .lsp
+            .diags_for(&path)
+            .iter()
+            .filter(|d| {
+                (d.line, d.col) <= range.1 && range.0 <= (d.end_line, d.end_col) || d.line == range.0 .0
+            })
+            .cloned()
+            .collect();
+        self.lsp_sync(Some(self.active));
+        self.act_seq += 1;
+        if self.lsp.code_actions(&path, range, &diags, uid, self.act_seq) {
+            self.act_want = Some((uid, self.act_seq));
+        } else {
+            self.set_status("Geen quick fixes: geen taalserver actief voor dit bestand", false);
+        }
+    }
+
+    /// Voert quick fix `i` uit de popup uit.
+    fn run_intention(&mut self, i: usize) {
+        let Some((_, items, _)) = self.actions.take() else { return };
+        let Some(a) = items.get(i) else { return };
+        if let Some(why) = &a.disabled {
+            self.set_status(format!("‘{}’ kan nu niet: {why}", a.title), true);
+            return;
+        }
+        self.lsp_sync(Some(self.active));
+        self.lsp.run_code_action(a);
+    }
+
+    /// Markeert de andere voorkomens van het symbool onder de cursor (documentHighlight),
+    /// kort nadat de cursor stilstaat.
+    fn update_doc_highlight(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let Some(path) = t.path.clone() else { return };
+        let (a, c) = get_sel(ctx, t.editor_id()).unwrap_or(t.sel);
+        let (uid, rev) = (t.uid, t.rev);
+        if a != c {
+            self.doc_hl = None;
+            self.doc_hl_req = (uid, rev, c, 0.0, true);
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let req = self.doc_hl_req;
+        if (req.0, req.1, req.2) != (uid, rev, c) {
+            self.doc_hl_req = (uid, rev, c, now, false);
+            // oude markering alleen houden als de cursor er nog in staat
+            let lc = edit::line_col(&t.text, c);
+            let keep = self
+                .doc_hl
+                .as_ref()
+                .map(|h| h.0 == uid && h.1 == rev && h.2.iter().any(|r| r.0 <= lc && lc <= r.1))
+                .unwrap_or(false);
+            if !keep {
+                self.doc_hl = None;
+            }
+            ctx.request_repaint_after(Duration::from_millis(300));
+            return;
+        }
+        if req.4 || now - req.3 < 0.25 {
+            if !req.4 {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        }
+        self.doc_hl_req.4 = true;
+        let b = edit::byte_at(&t.text, c);
+        let on_word = t.text[..b].chars().next_back().is_some_and(|x| x.is_alphanumeric() || x == '_')
+            || t.text[b..].chars().next().is_some_and(|x| x.is_alphanumeric() || x == '_');
+        if !on_word || !self.lsp.caps_for(&path).highlight {
+            return;
+        }
+        let pos = lsp::to_lsp_pos(&t.text, c);
+        self.lsp_sync(Some(self.active));
+        self.lsp.document_highlight(&path, pos, uid, rev);
     }
 
     fn goto_definition(&mut self, ci: usize) {
@@ -3557,6 +3869,35 @@ impl SuosStorm {
                 .collect();
             v.sort_by(|a, b| b.0.cmp(&a.0));
             items.extend(v.into_iter().map(|(_, a)| action_item(a)));
+        } else if let Some(rest) = q.strip_prefix('#') {
+            let rest = rest.trim().to_string();
+            if !rest.is_empty() && self.ws_syms.1 != rest {
+                let seq = self.ws_syms.0 + 1;
+                self.ws_syms = (seq, rest.clone(), Vec::new());
+                if self.lsp.workspace_symbols(&rest, seq) == 0 {
+                    self.set_status("Geen taalserver actief die projectsymbolen kan zoeken (open eerst een bestand)", false);
+                }
+            }
+            if !rest.is_empty() {
+                let mut v: Vec<(i64, &lsp::WsSymbol)> = self
+                    .ws_syms
+                    .2
+                    .iter()
+                    .map(|s| (project::fuzzy_score(&rest, &s.name).unwrap_or(-1_000_000), s))
+                    .collect();
+                v.sort_by(|a, b| b.0.cmp(&a.0));
+                items.extend(v.into_iter().take(200).map(|(_, s)| PItem {
+                    label: s.name.clone(),
+                    detail: if s.container.is_empty() {
+                        rel(&s.path)
+                    } else {
+                        format!("{} · {}", s.container, rel(&s.path))
+                    },
+                    badge: lsp::symbol_badge(s.kind),
+                    color: th().function,
+                    target: PTarget::Lsp(s.path.clone(), s.pos.0, s.pos.1),
+                }));
+            }
         } else if let Some(rest) = q.strip_prefix('@') {
             let rest = rest.trim();
             let mut v: Vec<(i64, &Symbol)> = symbols
@@ -3675,7 +4016,7 @@ impl SuosStorm {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Overal zoeken").strong().color(th().heading));
                     ui.label(
-                        RichText::new("bestanden · >acties · @symbolen · :regel")
+                        RichText::new("bestanden · >acties · @symbolen · #projectsymbolen · :regel")
                             .small()
                             .color(th().text_dim),
                     );
@@ -3752,6 +4093,7 @@ impl SuosStorm {
             if let Some(it) = items.get(i) {
                 match it.target.clone() {
                     PTarget::File(p) => self.open_file(&p, None),
+                    PTarget::Lsp(p, l, c) => self.goto_lsp(&p, l, c),
                     PTarget::Action(a) => self.pending.push(a),
                     PTarget::Line(l, c) => {
                         if let Some(t) = self.tabs.get_mut(self.active) {
@@ -3812,6 +4154,26 @@ impl SuosStorm {
             .map(|t| ctx.memory(|m| m.has_focus(t.editor_id())))
             .unwrap_or(false);
         if editor_focused && !self.palette.open {
+            // Alt+Enter vóór Enter: `consume_key` met NONE matcht ook Alt+Enter
+            if k(alt, Key::Enter) {
+                self.show_intentions(ctx);
+            }
+            if let Some((_, items, sel)) = &mut self.actions {
+                let n = items.len().max(1);
+                if k(Modifiers::NONE, Key::ArrowDown) {
+                    *sel = (*sel + 1) % n;
+                } else if k(Modifiers::NONE, Key::ArrowUp) {
+                    *sel = (*sel + n - 1) % n;
+                } else if k(Modifiers::NONE, Key::Escape) {
+                    self.actions = None;
+                } else if k(Modifiers::NONE, Key::Enter) || k(Modifiers::NONE, Key::Tab) {
+                    let i = *sel;
+                    self.run_intention(i);
+                }
+            }
+            if self.sig.is_some() && k(Modifiers::NONE, Key::Escape) {
+                self.sig = None;
+            }
             if self.completion.is_some() {
                 let n = self.completion.as_ref().map(|c| c.items.len()).unwrap_or(0);
                 if k(Modifiers::NONE, Key::ArrowDown) {
@@ -3845,8 +4207,12 @@ impl SuosStorm {
             } else if k(ca, Key::Equals) || k(ca, Key::Plus) {
                 self.run_action(ctx, Action::FoldExpandAll);
             }
-            if k(ctrl, Key::B) {
+            if k(ca, Key::B) {
+                self.run_action(ctx, Action::GotoImplementation);
+            } else if k(ctrl, Key::B) {
                 self.run_action(ctx, Action::GotoDefinition);
+            } else if k(ctrl, Key::P) {
+                self.param_info(None, false);
             } else if k(ctrl, Key::Q) {
                 self.run_action(ctx, Action::QuickDoc);
             }
@@ -3882,6 +4248,10 @@ impl SuosStorm {
         // Globaal (meest specifieke combinaties eerst)
         let a = if k(Modifiers::SHIFT, Key::F6) {
             Some(Action::RenameSymbol)
+        } else if k(alt, Key::F7) {
+            Some(Action::FindUsages)
+        } else if k(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::N) {
+            Some(Action::GotoSymbol)
         } else if k(ca, Key::L) {
             Some(Action::FormatCode)
         } else if k(ca, Key::T) {
@@ -3944,7 +4314,7 @@ impl SuosStorm {
             Some(Action::Replace)
         } else if k(ctrl, Key::G) {
             Some(Action::GotoLine)
-        } else if k(ctrl, Key::E) || k(ctrl, Key::P) {
+        } else if k(ctrl, Key::E) {
             Some(Action::RecentFiles)
         } else if k(ctrl, Key::F4) {
             Some(Action::CloseTab)
@@ -4123,6 +4493,7 @@ impl SuosStorm {
                                 Some(Action::ToggleComment),
                                 Some(Action::Complete),
                                 None,
+                                Some(Action::ShowIntentions),
                                 Some(Action::RenameSymbol),
                                 Some(Action::FormatCode),
                                 None,
@@ -4143,8 +4514,13 @@ impl SuosStorm {
                                 Some(Action::RecentFiles),
                                 Some(Action::GotoLine),
                                 None,
+                                Some(Action::GotoSymbol),
+                                None,
                                 Some(Action::GotoDefinition),
+                                Some(Action::GotoImplementation),
+                                Some(Action::FindUsages),
                                 Some(Action::QuickDoc),
+                                Some(Action::ParameterInfo),
                                 Some(Action::NextProblem),
                                 Some(Action::PrevProblem),
                                 None,
@@ -5210,6 +5586,8 @@ impl SuosStorm {
                 ui.toggle_value(&mut self.fif.show_replace, "Vervangen");
                 if self.fif.rx.is_some() {
                     ui.spinner();
+                } else if let Some(l) = &self.fif.label {
+                    ui.label(RichText::new(l).small().color(th().text_dim));
                 } else if let Some(q) = &self.fif.searched {
                     let n = self.fif.results.len();
                     let files: HashSet<&PathBuf> = self.fif.results.iter().map(|h| &h.path).collect();
@@ -5249,33 +5627,8 @@ impl SuosStorm {
                     }
                 });
             }
-            let matcher = if run && !self.fif.query.is_empty() {
-                match self.fif_query().matcher() {
-                    Ok(m) => Some(m),
-                    Err(e) => {
-                        self.set_status(format!("Ongeldige reguliere expressie: {e}"), true);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            if let Some(m) = matcher {
-                if let Some(root) = self.root.clone() {
-                    let files = self.index.clone();
-                    let (tx, rx) = channel();
-                    let rp = Self::repaint_fn(&ctx);
-                    std::thread::spawn(move || {
-                        let files = if files.is_empty() { project::index_files(&root, 300_000) } else { files };
-                        let hits = project::search_in_files(&files, &m, 5000);
-                        let _ = tx.send(hits);
-                        rp();
-                    });
-                    self.fif.rx = Some(rx);
-                    self.fif.searched = Some(self.fif.query.clone());
-                } else {
-                    self.set_status("Open eerst een projectmap", true);
-                }
+            if run {
+                self.fif_run(&ctx);
             }
         });
         let root = self.root.clone();
@@ -5312,12 +5665,45 @@ impl SuosStorm {
             });
         if let Some((p, l, c)) = open {
             self.open_file(&p, Some((l, c)));
-            // zoekterm meteen markeren
+            // zoekterm meteen markeren (niet bij gebruik/implementaties)
+            if self.fif.label.is_some() {
+                return;
+            }
             self.find.query = self.fif.query.clone();
             self.find.case = self.fif.case;
             self.find.word = self.fif.word;
             self.find.regex = self.fif.regex;
         }
+    }
+
+    /// Start *Zoeken in bestanden* met de huidige zoekopdracht (op een achtergrondthread).
+    fn fif_run(&mut self, ctx: &egui::Context) {
+        if self.fif.query.is_empty() {
+            return;
+        }
+        let m = match self.fif_query().matcher() {
+            Ok(m) => m,
+            Err(e) => {
+                self.set_status(format!("Ongeldige reguliere expressie: {e}"), true);
+                return;
+            }
+        };
+        let Some(root) = self.root.clone() else {
+            self.set_status("Open eerst een projectmap", true);
+            return;
+        };
+        let files = self.index.clone();
+        let (tx, rx) = channel();
+        let rp = Self::repaint_fn(ctx);
+        std::thread::spawn(move || {
+            let files = if files.is_empty() { project::index_files(&root, 300_000) } else { files };
+            let hits = project::search_in_files(&files, &m, 5000);
+            let _ = tx.send(hits);
+            rp();
+        });
+        self.fif.rx = Some(rx);
+        self.fif.label = None;
+        self.fif.searched = Some(self.fif.query.clone());
     }
 
     fn fif_query(&self) -> edit::Query {
@@ -5780,6 +6166,12 @@ impl SuosStorm {
         // beginregel → ingeklapt?
         let fold_starts: HashMap<usize, bool> = fold_ranges.iter().map(|r| (r.0, folded_starts.contains(&r.0))).collect();
         let mut toggle_fold: Option<usize> = None;
+        let sym_ranges: Vec<((usize, usize), (usize, usize))> = self
+            .doc_hl
+            .as_ref()
+            .filter(|h| h.0 == self.tabs[idx].uid && h.1 == self.tabs[idx].rev)
+            .map(|h| h.2.clone())
+            .unwrap_or_default();
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -5826,6 +6218,7 @@ impl SuosStorm {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let bg_idx = ui.painter().add(Shape::Noop);
+                    let sym_idx = ui.painter().add(Shape::Noop);
                     let exec_idx = ui.painter().add(Shape::Noop);
                     let (_space, gresp) = ui.allocate_exact_size(
                         vec2(gutter_w, rows as f32 * row_h + 2.0 * margin_y),
@@ -5872,6 +6265,23 @@ impl SuosStorm {
                             pos2(clip.right().max(gpos.x + row.rect.max.x), y + row.rect.height()),
                         );
                         ui.painter().set(bg_idx, Shape::rect_filled(r, 0.0, th().cur_line));
+                    }
+                    // andere voorkomens van het symbool onder de cursor
+                    if !sym_ranges.is_empty() {
+                        let mut shapes = Vec::new();
+                        for &((l0, c0), (l1, c1)) in &sym_ranges {
+                            let Some(row) = galley.rows.get(l0) else { continue };
+                            if row.rect.height() < 1.0 {
+                                continue; // ingeklapt
+                            }
+                            let x = |c: usize| row.glyphs.get(c).map(|g| g.pos.x).unwrap_or(row.rect.max.x);
+                            let x0 = x(c0);
+                            let x1 = if l1 == l0 { x(c1) } else { row.rect.max.x };
+                            let y = gpos.y + row.rect.min.y;
+                            let r = Rect::from_min_max(pos2(gpos.x + x0, y), pos2(gpos.x + x1.max(x0 + 2.0), y + row.rect.height()));
+                            shapes.push(Shape::rect_filled(r, 2.0, th().sym_mark));
+                        }
+                        ui.painter().set(sym_idx, Shape::Vec(shapes));
                     }
                     // regel waar de debugger staat
                     if let Some((el, top)) = exec_line {
@@ -6284,11 +6694,15 @@ impl SuosStorm {
         // Aanvullen bijwerken
         if clicked {
             self.close_completion();
+            self.sig = None;
+            self.actions = None;
         }
         if changed && !read_only {
             if self.persist.auto_complete || self.completion.is_some() || self.comp_wanted.is_some() {
                 self.refresh_completion(&ctx, false);
             }
+            self.actions = None;
+            self.param_info_after_edit();
         }
         if let (Some(c), Some(pos)) = (&self.completion, caret) {
             let items = c.items.clone();
@@ -6367,6 +6781,103 @@ impl SuosStorm {
             if let Some(i) = accept {
                 self.accept_completion(&ctx, i);
             }
+        }
+
+        // Parameterinfo boven de cursor
+        let sig_now = self.sig.as_ref().filter(|s| s.0 == uid).map(|s| s.1.clone());
+        if let (Some(sig), Some(pos)) = (sig_now, caret) {
+            egui::Area::new(Id::new("suos_sig"))
+                .order(egui::Order::Foreground)
+                .pivot(Align2::LEFT_BOTTOM)
+                .fixed_pos(pos2(pos.x - 4.0, pos.y - row_h - 2.0))
+                .interactable(false)
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(th().popup)
+                        .inner_margin(Margin::symmetric(8.0, 5.0))
+                        .show(ui, |ui| {
+                            ui.set_max_width(640.0);
+                            let chars: Vec<char> = sig.label.chars().collect();
+                            let n = chars.len();
+                            let (a, b) = sig.active.map(|(a, b)| (a.min(n), b.min(n).max(a.min(n)))).unwrap_or((n, n));
+                            let mut job = LayoutJob::default();
+                            job.wrap.max_width = 640.0;
+                            for (x, y, act) in [(0, a, false), (a, b, true), (b, n, false)] {
+                                if y > x {
+                                    let t: String = chars[x..y].iter().collect();
+                                    job.append(
+                                        &t,
+                                        0.0,
+                                        TextFormat {
+                                            font_id: FontId::monospace(13.0),
+                                            color: if act { th().accent } else { th().text },
+                                            underline: if act { Stroke::new(1.0_f32, th().accent) } else { Stroke::NONE },
+                                            ..Default::default()
+                                        },
+                                    );
+                                }
+                            }
+                            ui.label(job);
+                            if sig.count > 1 {
+                                ui.label(RichText::new(format!("{}/{} varianten", sig.index + 1, sig.count)).small().color(th().text_dim));
+                            }
+                            if !sig.doc.is_empty() {
+                                let mut d: String = sig.doc.chars().take(400).collect();
+                                if sig.doc.chars().count() > 400 {
+                                    d.push('…');
+                                }
+                                ui.label(RichText::new(d).small().color(th().text_dim));
+                            }
+                        });
+                });
+        }
+
+        // Quick fixes en acties (Alt+Enter)
+        let mut run_act: Option<usize> = None;
+        let act_now = self.actions.as_ref().filter(|a| a.0 == uid).map(|a| (a.1.clone(), a.2));
+        if let (Some((items, sel_i)), Some(pos)) = (act_now, caret) {
+            egui::Area::new(Id::new("suos_actions"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos + vec2(-4.0, 2.0))
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .fill(th().popup)
+                        .inner_margin(Margin::same(3.0))
+                        .show(ui, |ui| {
+                            ui.set_min_width(340.0);
+                            ui.label(RichText::new("  Quick fixes en acties").small().color(th().text_dim));
+                            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (i, a) in items.iter().enumerate() {
+                                    let (rect, resp) =
+                                        ui.allocate_exact_size(vec2(ui.available_width().max(340.0), 22.0), Sense::click());
+                                    let p = ui.painter();
+                                    if i == sel_i {
+                                        p.rect_filled(rect, 3.0, th().selection);
+                                    } else if resp.hovered() {
+                                        p.rect_filled(rect, 3.0, th().popup_hover);
+                                    }
+                                    let mark = if a.preferred { "★" } else if a.kind.starts_with("quickfix") { "•" } else { "›" };
+                                    p.text(pos2(rect.left() + 10.0, rect.center().y), Align2::CENTER_CENTER, mark, FontId::proportional(12.0), th().accent);
+                                    let col = if a.disabled.is_some() { th().text_dim } else { th().text };
+                                    p.text(pos2(rect.left() + 22.0, rect.center().y), Align2::LEFT_CENTER, &a.title, FontId::proportional(13.0), col);
+                                    if i == sel_i {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    let resp = match &a.disabled {
+                                        Some(why) => resp.on_hover_text(why),
+                                        None => resp,
+                                    };
+                                    if resp.clicked() {
+                                        run_act = Some(i);
+                                    }
+                                }
+                            });
+                        });
+                });
+        }
+        if let Some(i) = run_act {
+            self.run_intention(i);
         }
     }
 
@@ -7169,6 +7680,7 @@ impl eframe::App for SuosStorm {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
         self.handle_lsp(ctx);
+        self.update_doc_highlight(ctx);
         self.poll_git(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
