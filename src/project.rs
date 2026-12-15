@@ -1,5 +1,6 @@
 //! Projectbestanden: mappen lezen, indexeren, fuzzy zoeken en zoeken in bestanden.
 
+use crate::edit::Matcher;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -145,12 +146,8 @@ pub struct Hit {
     pub text: String,
 }
 
-pub fn search_in_files(files: &[PathBuf], q: &str, case: bool, max: usize) -> Vec<Hit> {
+pub fn search_in_files(files: &[PathBuf], m: &Matcher, max: usize) -> Vec<Hit> {
     let mut hits = Vec::new();
-    if q.is_empty() {
-        return hits;
-    }
-    let ql = q.to_ascii_lowercase();
     for p in files {
         let meta = match fs::metadata(p) {
             Ok(m) => m,
@@ -168,12 +165,7 @@ pub fn search_in_files(files: &[PathBuf], q: &str, case: bool, max: usize) -> Ve
         }
         let text = String::from_utf8_lossy(&bytes);
         for (ln, line) in text.lines().enumerate() {
-            let found = if case {
-                line.find(q)
-            } else {
-                line.to_ascii_lowercase().find(&ql)
-            };
-            if let Some(b) = found {
+            if let Some(&(b, _)) = m.find_all(line).first() {
                 let col = line[..b].chars().count();
                 let t: String = line.trim().chars().take(200).collect();
                 hits.push(Hit { path: p.clone(), line: ln, col, text: t });
@@ -187,12 +179,9 @@ pub fn search_in_files(files: &[PathBuf], q: &str, case: bool, max: usize) -> Ve
 }
 
 /// Vervang in alle bestanden. Geeft (bestanden, vervangingen) terug.
-pub fn replace_in_files(files: &[PathBuf], q: &str, rep: &str, case: bool) -> (usize, usize) {
+pub fn replace_in_files(files: &[PathBuf], m: &Matcher, rep: &str) -> (usize, usize) {
     let mut nf = 0;
     let mut nr = 0;
-    if q.is_empty() {
-        return (0, 0);
-    }
     for p in files {
         let bytes = match fs::read(p) {
             Ok(b) => b,
@@ -205,21 +194,13 @@ pub fn replace_in_files(files: &[PathBuf], q: &str, rep: &str, case: bool) -> (u
             Ok(t) => t,
             Err(_) => continue,
         };
-        let ranges = crate::edit::find_all(&text, q, case);
-        if ranges.is_empty() {
+        let (out, n) = m.replace_all(&text, rep);
+        if n == 0 {
             continue;
         }
-        let mut out = String::with_capacity(text.len());
-        let mut last = 0;
-        for (a, b) in &ranges {
-            out.push_str(&text[last..*a]);
-            out.push_str(rep);
-            last = *b;
-        }
-        out.push_str(&text[last..]);
         if fs::write(p, out).is_ok() {
             nf += 1;
-            nr += ranges.len();
+            nr += n;
         }
     }
     (nf, nr)
@@ -251,13 +232,19 @@ mod tests {
         fs::write(dir.join("node_modules/x/b.js"), "hallo").unwrap();
         let files = index_files(&dir, 1000);
         assert_eq!(files.len(), 1);
-        let hits = search_in_files(&files, "hallo", false, 10);
+        let q = |t: &str, case| crate::edit::Query::literal(t, case).matcher().unwrap();
+        let hits = search_in_files(&files, &q("hallo", false), 10);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].line, 1);
         assert_eq!(hits[0].col, 6);
-        let (nf, nr) = replace_in_files(&files, "Wereld", "World", true);
+        let (nf, nr) = replace_in_files(&files, &q("Wereld", true), "World");
         assert_eq!((nf, nr), (1, 1));
         assert!(fs::read_to_string(dir.join("src/a.php")).unwrap().contains("World"));
+        // regex met groep
+        let re = crate::edit::Query { text: r"echo '(\w+)".into(), regex: true, ..Default::default() };
+        let (nf, nr) = replace_in_files(&files, &re.matcher().unwrap(), "print '$1!");
+        assert_eq!((nf, nr), (1, 1));
+        assert!(fs::read_to_string(dir.join("src/a.php")).unwrap().contains("print 'Hallo! World"));
         let l = list_dir(&dir);
         assert!(l[0].is_dir);
         fs::remove_dir_all(&dir).unwrap();

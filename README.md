@@ -10,14 +10,14 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | Onderdeel | Wat het doet |
 |---|---|
 | **Projectboom** | Map openen, bestanden en mappen aanmaken, hernoemen en verwijderen, pad kopiëren, tonen in Verkenner, terminal hier openen. `vendor`, `node_modules` en dergelijke worden gedimd en niet geïndexeerd. |
-| **Editor** | Tabbladen, regelnummers, huidige-regelmarkering, bijpassende haakjes, slim inspringen bij Enter, Tab/Shift+Tab, regel dupliceren/verwijderen, commentaar aan/uit, ongedaan maken. Behoudt CRLF/LF en BOM. |
+| **Editor** | Tabbladen, regelnummers, huidige-regelmarkering, bijpassende haakjes, haakjes en quotes automatisch sluiten (ook om een selectie heen), slim inspringen bij Enter, Tab/Shift+Tab, regel dupliceren/verwijderen/verplaatsen, selectie stapsgewijs uitbreiden (`Ctrl+W`), commentaar aan/uit, ongedaan maken. Behoudt CRLF/LF en BOM. Bestanden die buiten SuosStorm wijzigen worden automatisch herladen; heb je zelf niet-opgeslagen wijzigingen, dan krijg je eerst een vraag. |
 | **Hernoemen** | `Shift+F6`: via de taalserver in alle bestanden (open tabs in de editor, de rest op schijf). Zonder taalserver binnen het huidige bestand, buiten strings en commentaar. Voor PHP is hernoemen een functie van Intelephense Premium (licentiesleutel in *Instellingen*). |
 | **Code opmaken** | `Ctrl+Alt+L` via de taalserver, voor het hele bestand of alleen de selectie. Optioneel *opmaken bij opslaan*. Zonder formatter wordt alleen witruimte opgeschoond. |
 | **Code folding** | Pijltjes in de kantlijn (klik om in of uit te klappen), `Ctrl+Shift+-` / `Ctrl+Shift+=` voor het blok bij de cursor, `Ctrl+Alt+-` / `Ctrl+Alt+=` voor alles. Werkt op accolades, HTML-tags, commentaar, inspringing (Python/YAML) en Markdown-koppen. |
 | **Syntax highlighting** | PHP (inclusief gemengd met HTML), JavaScript, TypeScript, HTML/Vue/Twig (met `<script>`/`<style>`), CSS/SCSS, Rust, Python, JSON, SQL, Markdown, YAML, TOML/INI, Shell/Batch/Dockerfile, C-familie (C/C++/Java/C#/Go/Kotlin). Eigen highlighter, geen dependencies. |
 | **Structuur** | Klassen, interfaces, traits, enums, functies en methodes (PHP/JS/TS/Rust/Python/C), CSS-selectors en Markdown-koppen. Klik om te springen. |
 | **Overal zoeken** | `Shift Shift`: fuzzy bestanden, `>` acties, `@` symbolen, `:regel[:kolom]`. |
-| **Zoeken/vervangen** | In bestand (`Ctrl+F` / `Ctrl+R`) met live markering, en in het hele project (`Ctrl+Shift+F` / `Ctrl+Shift+R`). |
+| **Zoeken/vervangen** | In bestand (`Ctrl+F` / `Ctrl+R`) met live markering, en in het hele project (`Ctrl+Shift+F` / `Ctrl+Shift+R`). Opties: hoofdlettergevoelig (`Aa`), hele woorden (`W`) en reguliere expressies (`.*`, met `$1` in de vervangtekst). |
 | **Aanvullen** | Via de taalserver (methodes, klassen, functies, auto-import) plus woorden uit het document en taal-keywords; automatisch tijdens typen (ook na `->`, `::`, `.`) of met `Ctrl+Spatie`. |
 | **Taalservers (LSP)** | Slimme aanvulling, foutcontrole (golflijnen, kantlijn, paneel *Problemen*), documentatie bij hover of `Ctrl+Q` en ga-naar-definitie (`Ctrl+B` / `Ctrl+klik`). PHP (Intelephense), JavaScript/TypeScript, HTML/XHTML, CSS/SCSS/Less, JSON, Python (Pyright), XML (LemMinX) en Rust (rust-analyzer). Installeren en instellen via *Instellingen → Taalservers*. |
 | **Foutcontrole zonder server** | Ingebouwde controle voor XML/XHTML/SVG (well-formedness, entiteiten, attributen) en HTML (niet-gesloten of verkeerd geneste tags, dubbele attributen). |
@@ -92,6 +92,8 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Zoeken / vervangen in project | `Ctrl+Shift+F` / `Ctrl+Shift+R` |
 | Opslaan / alles opslaan | `Ctrl+S` / `Ctrl+Shift+S` |
 | Regel dupliceren / verwijderen | `Ctrl+D` / `Ctrl+Y` |
+| Regel omhoog / omlaag | `Alt+Shift+↑` / `Alt+Shift+↓` |
+| Selectie uitbreiden / verkleinen | `Ctrl+W` / `Ctrl+Shift+W` |
 | Commentaar | `Ctrl+/` |
 | Aanvullen | `Ctrl+Spatie` |
 | Ga naar definitie | `Ctrl+B`, `Ctrl+klik` |
@@ -106,7 +108,7 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Hernoemen / code opmaken | `Shift+F6` / `Ctrl+Alt+L` |
 | Blok in- / uitklappen | `Ctrl+Shift+-` / `Ctrl+Shift+=` |
 | Alles in- / uitklappen | `Ctrl+Alt+-` / `Ctrl+Alt+=` |
-| Tab sluiten | `Ctrl+F4`, `Ctrl+W` |
+| Tab sluiten | `Ctrl+F4` |
 | Volgende / vorige tab | `Alt+→` / `Alt+←`, `Ctrl+Tab` |
 | Project / structuur / terminal | `Alt+1` / `Alt+7` / `Alt+F12` |
 | Uitvoeren / stoppen | `Shift+F10` / `Ctrl+F2` |
