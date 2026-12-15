@@ -11,6 +11,8 @@ mod fold;
 mod git;
 mod highlight;
 mod history;
+mod http;
+mod testrun;
 mod lsp;
 mod markup;
 mod project;
@@ -293,6 +295,10 @@ enum Action {
     GitUnstash,
     EditBreakpoint,
     ShowBreakpoints,
+    RunHttp,
+    RunTests,
+    ToggleTests,
+    CompareWithFile,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -316,7 +322,8 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
-    Action::EditBreakpoint, Action::ShowBreakpoints,
+    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests,
+    Action::CompareWithFile,
 ];
 
 impl Action {
@@ -410,6 +417,10 @@ impl Action {
             Action::GitUnstash => "Git: laatste stash terugzetten",
             Action::EditBreakpoint => "Breakpoint-voorwaarde…",
             Action::ShowBreakpoints => "Breakpoints bekijken…",
+            Action::RunHttp => "HTTP-verzoek uitvoeren",
+            Action::RunTests => "Tests uitvoeren",
+            Action::ToggleTests => "Testresultaten",
+            Action::CompareWithFile => "Vergelijken met bestand…",
         }
     }
 
@@ -464,6 +475,8 @@ impl Action {
             Action::DebugStop => "Ctrl+F2",
             Action::ToggleBreakpoint => "Ctrl+F8 / klik in kantlijn",
             Action::EditBreakpoint => "Ctrl+Shift+F8 / rechtsklik",
+            Action::RunHttp => "Ctrl+Enter (in .http)",
+            Action::RunTests => "Ctrl+Shift+F10",
             Action::ToggleDebug => "Alt+5",
             Action::RenameSymbol => "Shift+F6",
             Action::FormatCode => "Ctrl+Alt+L",
@@ -746,6 +759,115 @@ enum Bottom {
     Git,
     Debug,
     Todo,
+    Http,
+    Tests,
+}
+
+/// Laatste HTTP-verzoek en antwoord.
+#[derive(Default)]
+struct HttpState {
+    req: Option<http::Request>,
+    resp: Option<Result<http::Response, String>>,
+    rx: Option<Receiver<Result<http::Response, String>>>,
+    headers: bool,
+}
+
+/// Testrun en resultaten.
+#[derive(Default)]
+struct TestState {
+    kind: Option<testrun::Kind>,
+    results: Vec<testrun::TestCase>,
+    /// lopende run: (naam van de terminal, eerste regel van de uitvoer, JUnit-pad)
+    running: Option<(String, usize, Option<PathBuf>)>,
+    filter: String,
+    sel: Option<usize>,
+    only_failed: bool,
+    /// laatste run: aantal regels uitvoer was niet leesbaar (npm test)
+    no_report: bool,
+}
+
+/// Twee teksten naast elkaar vergelijken.
+struct Compare {
+    title: String,
+    left_title: String,
+    right_title: String,
+    rows: Vec<SRow>,
+    jump: Option<usize>,
+}
+
+impl Compare {
+    fn new(title: String, left_title: String, right_title: String, left: &str, right: &str) -> Self {
+        Compare { title, left_title, right_title, rows: srows(left, right), jump: None }
+    }
+}
+
+/// Rij van een vergelijking: (regelnummer 0-gebaseerd, tekst) links en rechts.
+struct SRow {
+    left: Option<(usize, String)>,
+    right: Option<(usize, String)>,
+}
+
+impl SRow {
+    fn changed(&self) -> bool {
+        match (&self.left, &self.right) {
+            (Some(a), Some(b)) => a.1 != b.1,
+            _ => true,
+        }
+    }
+}
+
+fn srows(left: &str, right: &str) -> Vec<SRow> {
+    let d = history::diff_lines(left, right);
+    history::side_by_side(&d)
+        .into_iter()
+        .map(|r| SRow { left: r.left.map(|(n, t)| (n, t.to_string())), right: r.right.map(|(n, t)| (n, t.to_string())) })
+        .collect()
+}
+
+/// Eerste rij van elk blok wijzigingen.
+fn change_starts(rows: &[SRow]) -> Vec<usize> {
+    (0..rows.len()).filter(|&i| rows[i].changed() && (i == 0 || !rows[i - 1].changed())).collect()
+}
+
+/// Tekent een vergelijking naast elkaar (links oud, rechts nieuw). `jump` scrolt naar een rij.
+fn side_by_side_ui(ui: &mut egui::Ui, rows: &[SRow], font: &FontId, id: &str, height: f32, jump: &mut Option<usize>) {
+    let row_h = ui.fonts(|f| f.row_height(font)) + 2.0;
+    let cw = ui.fonts(|f| f.glyph_width(font, '0'));
+    let maxn = rows.iter().filter_map(|r| r.left.as_ref().map(|x| x.0).max(r.right.as_ref().map(|x| x.0))).max().unwrap_or(0) + 1;
+    let num_w = maxn.to_string().len() as f32 * cw + 12.0;
+    let mut sa = egui::ScrollArea::vertical().id_source(id).max_height(height).auto_shrink([false, false]);
+    if let Some(j) = jump.take() {
+        sa = sa.vertical_scroll_offset((j as f32 * row_h - height / 3.0).max(0.0));
+    }
+    sa.show_rows(ui, row_h, rows.len(), |ui, range| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width();
+        for r in &rows[range] {
+            let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+            let half = (w - 6.0) / 2.0;
+            let changed = r.changed();
+            for (side, x0, bg) in [(&r.left, rect.left(), th().diff_del_bg), (&r.right, rect.left() + half + 6.0, th().diff_add_bg)] {
+                let cell = Rect::from_min_size(pos2(x0, rect.top()), vec2(half, row_h));
+                let p = ui.painter_at(cell);
+                match side {
+                    Some((n, t)) => {
+                        if changed {
+                            p.rect_filled(cell, 0.0, bg);
+                        }
+                        p.text(pos2(cell.left() + num_w - 6.0, cell.center().y), Align2::RIGHT_CENTER, (n + 1).to_string(), font.clone(), th().gutter_text);
+                        p.text(pos2(cell.left() + num_w + 4.0, cell.center().y), Align2::LEFT_CENTER, t.replace('\t', "    "), font.clone(), th().text);
+                    }
+                    None => {
+                        p.rect_filled(cell, 0.0, th().panel_dark);
+                    }
+                }
+            }
+            ui.painter().line_segment(
+                [pos2(rect.left() + half + 3.0, rect.top()), pos2(rect.left() + half + 3.0, rect.bottom())],
+                Stroke::new(1.0_f32, th().separator),
+            );
+        }
+    });
 }
 
 #[derive(Clone)]
@@ -897,7 +1019,7 @@ enum Dialog {
     Breakpoints,
     NewBranch { name: String, focus: bool },
     /// Lokale geschiedenis van tab `uid`: versies (nieuwste eerst), selectie, geladen versie
-    History { uid: u64, list: Vec<(u64, PathBuf)>, sel: usize, old: Option<(usize, String)> },
+    History { uid: u64, list: Vec<(u64, PathBuf)>, sel: usize, old: Option<(usize, String)>, sides: bool },
     /// Symbool hernoemen: oude naam, nieuwe naam, positie (tekenindex), tab-uid
     RenameSymbol { old: String, name: String, ci: usize, uid: u64, focus: bool },
 }
@@ -929,6 +1051,9 @@ struct SuosStorm {
     find: FindBar,
     palette: Palette,
     fif: FindInFiles,
+    http: HttpState,
+    tests: TestState,
+    compare: Option<Compare>,
     /// actieve terminal; de andere staan in `term_tabs` (de plek van de actieve is `None`)
     term: Term,
     term_tabs: Vec<Option<Term>>,
@@ -1472,6 +1597,9 @@ impl SuosStorm {
             fif: FindInFiles::default(),
             term: Term::new("1".into(), cwd, shell),
             term_tabs: vec![None],
+            http: HttpState::default(),
+            tests: TestState::default(),
+            compare: None,
             term_i: 0,
             bottom: Bottom::Terminal,
             completion: None,
@@ -2012,6 +2140,30 @@ impl SuosStorm {
             Action::ToggleBookmark => self.toggle_bookmark(),
             Action::ShowBookmarks => self.open_palette("*"),
             Action::ToggleTodo => self.toggle_bottom(Bottom::Todo),
+            Action::RunHttp => self.run_http(ctx),
+            Action::RunTests => self.run_tests(ctx, String::new()),
+            Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
+            Action::CompareWithFile => {
+                if let Some(t) = self.tabs.get(self.active) {
+                    let mut d = rfd::FileDialog::new();
+                    if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()).or(self.root.as_deref()) {
+                        d = d.set_directory(dir);
+                    }
+                    if let Some(f) = d.pick_file() {
+                        match std::fs::read(&f) {
+                            Ok(b) if !project::is_binary(&b) => {
+                                let other = String::from_utf8_lossy(&b).replace("\r\n", "\n");
+                                let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                let me = t.title();
+                                let cur = t.text.clone();
+                                self.compare = Some(Compare::new(format!("{me} ↔ {name}"), name, me, &other, &cur));
+                            }
+                            Ok(_) => self.set_status("Dat is een binair bestand", true),
+                            Err(e) => self.set_status(format!("Kan niet lezen: {e}"), true),
+                        }
+                    }
+                }
+            }
             Action::GitBlame => self.toggle_blame(),
             Action::GitLog => {
                 self.git.log_file = None;
@@ -3140,7 +3292,7 @@ impl SuosStorm {
             return;
         };
         let list = h.list(&p);
-        self.dialog = Some(Dialog::History { uid: t.uid, list, sel: 0, old: None });
+        self.dialog = Some(Dialog::History { uid: t.uid, list, sel: 0, old: None, sides: false });
     }
 
     /// Woord onder de cursor van de actieve tab: (tekenindex cursor, woord).
@@ -4870,7 +5022,16 @@ impl SuosStorm {
         }
 
         // Globaal (meest specifieke combinaties eerst)
-        let a = if k(cs, Key::F8) {
+        let http_tab = self
+            .tabs
+            .get(self.active)
+            .filter(|t| is_http_file(t.path.as_deref()) && ctx.memory(|m| m.has_focus(t.editor_id())))
+            .is_some();
+        let a = if http_tab && k(ctrl, Key::Enter) {
+            Some(Action::RunHttp)
+        } else if k(cs, Key::F10) {
+            Some(Action::RunTests)
+        } else if k(cs, Key::F8) {
             Some(Action::EditBreakpoint)
         } else if k(Modifiers::SHIFT, Key::F6) {
             Some(Action::RenameSymbol)
@@ -5019,6 +5180,13 @@ impl SuosStorm {
         for t in self.term_tabs.iter_mut().flatten() {
             t.poll();
         }
+        if let Some(rx) = &self.http.rx {
+            if let Ok(r) = rx.try_recv() {
+                self.http.rx = None;
+                self.http.resp = Some(r);
+            }
+        }
+        self.poll_tests();
         if self.tree_refreshed.elapsed() > Duration::from_secs(3) {
             self.tree_cache.clear();
             self.tree_refreshed = Instant::now();
@@ -5162,6 +5330,7 @@ impl SuosStorm {
                                 Some(Action::ToggleGit),
                                 Some(Action::ToggleDebug),
                                 Some(Action::ToggleTodo),
+                                Some(Action::ToggleTests),
                                 None,
                                 Some(Action::ZoomIn),
                                 Some(Action::ZoomOut),
@@ -5223,6 +5392,9 @@ impl SuosStorm {
                                 Some(Action::DebugStepOut),
                                 None,
                                 Some(Action::PhpServer),
+                                None,
+                                Some(Action::RunTests),
+                                Some(Action::RunHttp),
                             ],
                         );
                     });
@@ -5772,6 +5944,20 @@ impl SuosStorm {
                         ui.selectable_value(&mut self.bottom, Bottom::Debug, dl);
                         let tl = if self.todos.is_empty() { "TODO".to_string() } else { format!("TODO ({})", self.todos.len()) };
                         ui.selectable_value(&mut self.bottom, Bottom::Todo, tl);
+                        if self.http.req.is_some() || self.bottom == Bottom::Http {
+                            ui.selectable_value(&mut self.bottom, Bottom::Http, "HTTP");
+                        }
+                        if self.tests.kind.is_some() || self.bottom == Bottom::Tests {
+                            let (_, f, _) = testrun::summary(&self.tests.results);
+                            let l = if self.tests.running.is_some() {
+                                RichText::new("Tests ●").color(th().info)
+                            } else if f > 0 {
+                                RichText::new(format!("Tests ({f})")).color(th().err)
+                            } else {
+                                RichText::new("Tests")
+                            };
+                            ui.selectable_value(&mut self.bottom, Bottom::Tests, l);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("×").on_hover_text("Verbergen").clicked() {
                                 self.persist.show_bottom = false;
@@ -5799,6 +5985,8 @@ impl SuosStorm {
                     Bottom::Git => self.git_ui(ui),
                     Bottom::Debug => self.debug_ui(ui),
                     Bottom::Todo => self.todo_ui(ui),
+                    Bottom::Http => self.http_ui(ui),
+                    Bottom::Tests => self.tests_ui(ui),
                 }
             });
     }
@@ -5974,6 +6162,7 @@ impl SuosStorm {
             return;
         }
         let mut diff_for: Option<git::FileStatus> = None;
+        let mut compare_for: Option<git::FileStatus> = None;
         let mut open: Option<PathBuf> = None;
         let mut rollback: Option<Vec<git::FileStatus>> = None;
         let mut do_commit: Option<bool> = None;
@@ -6101,6 +6290,10 @@ impl SuosStorm {
                                     diff_for = Some(f.clone());
                                     ui.close_menu();
                                 }
+                                if ui.button("Naast elkaar vergelijken").clicked() {
+                                    compare_for = Some(f.clone());
+                                    ui.close_menu();
+                                }
                                 if f.change != git::Change::Untracked && f.change != git::Change::Added && ui.button("Geschiedenis").clicked() {
                                     self.git.log_file = Some(f.path.clone());
                                     view_to = Some(GitView::Log);
@@ -6217,6 +6410,9 @@ impl SuosStorm {
         }
         if let Some(p) = open {
             self.open_file(&p, None);
+        }
+        if let Some(f) = compare_for {
+            self.git_compare(&f);
         }
         if let Some(files) = rollback {
             if !files.is_empty() {
@@ -6380,6 +6576,372 @@ impl SuosStorm {
                 }
             });
         });
+    }
+
+    // ─────────── HTTP-client ───────────
+
+    /// Voert het verzoek uit waar de cursor in staat (in een .http-bestand).
+    fn run_http(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get(self.active) else { return };
+        if !is_http_file(t.path.as_deref()) {
+            self.set_status("HTTP-verzoeken staan in .http-bestanden", true);
+            return;
+        }
+        let cur = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
+        let line = edit::line_col(&t.text, cur).0;
+        let Some(req) = http::request_at(&t.text, line) else {
+            self.set_status("Geen verzoek op deze plek (bijv. GET https://…)", true);
+            return;
+        };
+        let Some(curl) = lsp::find_program("curl") else {
+            self.set_status("curl niet gevonden in PATH", true);
+            return;
+        };
+        let curl = curl.to_string_lossy().into_owned();
+        let r = req.clone();
+        self.http.rx = Some(bg(ctx, move || http::send(&curl, &r)));
+        self.http.req = Some(req);
+        self.http.resp = None;
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Http;
+    }
+
+    fn http_ui(&mut self, ui: &mut egui::Ui) {
+        let font = FontId::monospace((self.persist.font_size - 1.5).max(9.0));
+        egui::Frame::none().inner_margin(Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
+            let Some(req) = self.http.req.clone() else {
+                ui.label(RichText::new("Open een .http-bestand en druk Ctrl+Enter in een verzoek.").color(th().text_dim));
+                return;
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&req.method).strong().color(th().keyword));
+                ui.add(egui::Label::new(RichText::new(&req.url).monospace().color(th().text)).truncate());
+            });
+            if self.http.rx.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Bezig…").color(th().text_dim));
+                });
+                return;
+            }
+            let mut open_tab: Option<String> = None;
+            match &self.http.resp {
+                None => {}
+                Some(Err(e)) => {
+                    ui.label(RichText::new(e).color(th().err));
+                }
+                Some(Ok(r)) => {
+                    ui.horizontal(|ui| {
+                        let col = match r.status {
+                            200..=299 => th().ok,
+                            300..=399 => th().info,
+                            400..=499 => th().warn,
+                            _ => th().err,
+                        };
+                        ui.label(RichText::new(&r.status_line).strong().color(col));
+                        ui.label(RichText::new(format!("{} ms · {} bytes", r.millis, r.body.len())).small().color(th().text_dim));
+                        ui.toggle_value(&mut self.http.headers, format!("Headers ({})", r.headers.len()));
+                        if ui.small_button("Kopiëren").clicked() {
+                            ui.ctx().copy_text(r.pretty_body());
+                        }
+                        if ui.small_button("In tabblad openen").clicked() {
+                            open_tab = Some(r.pretty_body());
+                        }
+                    });
+                    ui.separator();
+                    egui::ScrollArea::both().id_source("http_body").auto_shrink([false, false]).show(ui, |ui| {
+                        if self.http.headers {
+                            for (k, v) in &r.headers {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{k}:")).monospace().color(th().attr));
+                                    ui.label(RichText::new(v).monospace().color(th().text));
+                                });
+                            }
+                            ui.separator();
+                        }
+                        let body = r.pretty_body();
+                        let shown: String = body.chars().take(500_000).collect();
+                        ui.label(RichText::new(shown).font(font.clone()).color(th().text));
+                        if body.len() > 500_000 {
+                            ui.label(RichText::new("… (ingekort; open in een tabblad voor alles)").color(th().text_dim));
+                        }
+                    });
+                }
+            }
+            if let Some(body) = open_tab {
+                self.new_untitled();
+                if let Some(t) = self.tabs.last_mut() {
+                    t.text = body;
+                    t.rev += 1;
+                }
+            }
+        });
+    }
+
+    // ─────────── Tests ───────────
+
+    /// Zoekt een terminal (actief of niet) op naam.
+    fn term_named(&self, name: &str) -> Option<&Term> {
+        if self.term.name == name {
+            return Some(&self.term);
+        }
+        self.term_tabs.iter().flatten().find(|t| t.name == name)
+    }
+
+    /// Start de tests van het project in de terminal. `filter` = alleen tests met deze naam.
+    fn run_tests(&mut self, ctx: &egui::Context, filter: String) {
+        let Some(root) = self.root.clone() else {
+            self.set_status("Open eerst een projectmap", true);
+            return;
+        };
+        let Some(kind) = testrun::detect(&root) else {
+            self.set_status("Geen tests gevonden (PHPUnit, pytest, Vitest, npm test of cargo test)", true);
+            return;
+        };
+        if self.term.job.is_some() {
+            self.set_status("Er draait al een proces in de terminal", true);
+            return;
+        }
+        if !self.save_all() {
+            return;
+        }
+        let junit = matches!(kind, testrun::Kind::PhpUnit | testrun::Kind::Pytest | testrun::Kind::Vitest)
+            .then(|| std::env::temp_dir().join(format!("suosstorm-tests-{}.xml", std::process::id())));
+        if let Some(j) = &junit {
+            let _ = std::fs::remove_file(j);
+        }
+        let cmd = testrun::command(kind, &root, junit.as_deref().unwrap_or(Path::new("")), &filter);
+        self.term.cwd = root;
+        self.tests.kind = Some(kind);
+        self.tests.filter = filter;
+        self.tests.sel = None;
+        self.persist.show_bottom = true;
+        self.bottom = Bottom::Terminal;
+        let start = self.term.lines.len();
+        self.term_run(cmd, ctx);
+        if self.term.job.is_some() {
+            self.tests.running = Some((self.term.name.clone(), start, junit));
+        }
+    }
+
+    /// Leest de resultaten zodra de testrun klaar is.
+    fn poll_tests(&mut self) {
+        let Some((name, start, junit)) = self.tests.running.clone() else { return };
+        let Some(t) = self.term_named(&name) else {
+            self.tests.running = None;
+            return;
+        };
+        if t.job.is_some() {
+            return;
+        }
+        let root = self.root.clone().unwrap_or_default();
+        let results = match (&junit, self.tests.kind) {
+            (Some(j), _) => std::fs::read_to_string(j).map(|x| testrun::parse_junit(&x, &root)).unwrap_or_default(),
+            (None, Some(testrun::Kind::Cargo)) => {
+                let lines: Vec<String> = t.lines.iter().skip(start).map(|l| terminal::strip_ansi(&l.0)).collect();
+                let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+                testrun::parse_cargo(&refs, &root)
+            }
+            _ => Vec::new(),
+        };
+        if let Some(j) = &junit {
+            let _ = std::fs::remove_file(j);
+        }
+        self.tests.running = None;
+        self.tests.no_report = results.is_empty();
+        let mut results = results;
+        results.sort_by(|a, b| a.status.cmp(&b.status).then_with(|| (&a.suite, &a.name).cmp(&(&b.suite, &b.name))));
+        self.tests.results = results;
+        let (p, f, sk) = testrun::summary(&self.tests.results);
+        if !self.tests.no_report {
+            self.set_status(format!("Tests: {p} geslaagd, {f} mislukt, {sk} overgeslagen"), f > 0);
+            self.bottom = Bottom::Tests;
+        }
+    }
+
+    fn tests_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut rerun: Option<String> = None;
+        let mut goto: Option<(PathBuf, usize)> = None;
+        egui::Frame::none().inner_margin(Margin::symmetric(8.0, 4.0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (p, f, sk) = testrun::summary(&self.tests.results);
+                if let Some(k) = self.tests.kind {
+                    ui.label(RichText::new(k.name()).strong().color(th().heading));
+                }
+                if self.tests.running.is_some() {
+                    ui.spinner();
+                    ui.label(RichText::new("Tests draaien… (uitvoer in de terminal)").color(th().text_dim));
+                } else if self.tests.no_report {
+                    ui.label(RichText::new("Geen leesbaar rapport; zie de uitvoer in de terminal.").color(th().text_dim));
+                } else {
+                    ui.label(RichText::new(format!("✓ {p}")).color(th().ok));
+                    ui.label(RichText::new(format!("✗ {f}")).color(if f > 0 { th().err } else { th().text_dim }));
+                    ui.label(RichText::new(format!("○ {sk}")).color(th().text_dim));
+                }
+                if !self.tests.filter.is_empty() {
+                    ui.label(RichText::new(format!("filter: {}", self.tests.filter)).small().color(th().text_dim));
+                }
+                if self.tests.running.is_none() {
+                    if ui.small_button("Alles opnieuw").on_hover_text("Ctrl+Shift+F10").clicked() {
+                        rerun = Some(String::new());
+                    }
+                    ui.toggle_value(&mut self.tests.only_failed, "Alleen mislukte");
+                }
+            });
+            ui.separator();
+            let avail = ui.available_size();
+            ui.horizontal_top(|ui| {
+                let lw = (avail.x * 0.5).clamp(260.0, 700.0);
+                ui.allocate_ui_with_layout(vec2(lw, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(lw);
+                    egui::ScrollArea::vertical().id_source("tests_list").auto_shrink([false, false]).show(ui, |ui| {
+                        for (i, t) in self.tests.results.iter().enumerate() {
+                            let failed = matches!(t.status, testrun::Status::Failed | testrun::Status::Error);
+                            if self.tests.only_failed && !failed {
+                                continue;
+                            }
+                            let (icon, col) = match t.status {
+                                testrun::Status::Passed => ("✓", th().ok),
+                                testrun::Status::Failed | testrun::Status::Error => ("✗", th().err),
+                                testrun::Status::Skipped => ("○", th().text_dim),
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(icon).color(col));
+                                let sel = self.tests.sel == Some(i);
+                                let txt = RichText::new(&t.name).color(if sel { th().accent } else { th().text });
+                                let r = ui.add(egui::Label::new(txt).truncate().sense(Sense::click()));
+                                if !t.suite.is_empty() {
+                                    ui.add(egui::Label::new(RichText::new(&t.suite).small().color(th().text_dim)).truncate());
+                                }
+                                if r.clicked() {
+                                    self.tests.sel = Some(i);
+                                }
+                                if r.double_clicked() {
+                                    if let (Some(f), l) = (&t.file, t.line) {
+                                        goto = Some((f.clone(), l.unwrap_or(1)));
+                                    }
+                                }
+                                r.context_menu(|ui| {
+                                    if ui.button("Alleen deze test uitvoeren").clicked() {
+                                        rerun = Some(t.name.clone());
+                                        ui.close_menu();
+                                    }
+                                    if t.file.is_some() && ui.button("Ga naar test").clicked() {
+                                        goto = t.file.clone().map(|f| (f, t.line.unwrap_or(1)));
+                                        ui.close_menu();
+                                    }
+                                });
+                            });
+                        }
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::both().id_source("tests_msg").auto_shrink([false, false]).show(ui, |ui| {
+                    match self.tests.sel.and_then(|i| self.tests.results.get(i)) {
+                        Some(t) => {
+                            ui.label(RichText::new(format!("{}::{}", t.suite, t.name)).strong().color(th().heading));
+                            if let Some(f) = &t.file {
+                                let loc = format!("{}{}", f.display(), t.line.map(|l| format!(":{l}")).unwrap_or_default());
+                                if ui.link(loc).clicked() {
+                                    goto = Some((f.clone(), t.line.unwrap_or(1)));
+                                }
+                            }
+                            if t.seconds > 0.0 {
+                                ui.label(RichText::new(format!("{:.3} s", t.seconds)).small().color(th().text_dim));
+                            }
+                            if !t.message.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(&t.message).monospace().color(th().text));
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new("Klik op een test voor de melding; dubbelklik opent de test.").color(th().text_dim));
+                        }
+                    }
+                });
+            });
+        });
+        if let Some(f) = rerun {
+            self.run_tests(&ctx, f);
+        }
+        if let Some((p, l)) = goto {
+            self.open_file(&p, Some((l.saturating_sub(1), 0)));
+        }
+    }
+
+    // ─────────── Vergelijken ───────────
+
+    /// Bestand uit het git-paneel naast elkaar vergelijken: HEAD links, huidige tekst rechts.
+    fn git_compare(&mut self, f: &git::FileStatus) {
+        let Some(root) = self.git.root.clone() else { return };
+        let path = root.join(&f.path);
+        let head = if f.change == git::Change::Untracked || f.change == git::Change::Added {
+            String::new()
+        } else {
+            git::head_content(&root, f.orig.as_deref().unwrap_or(&f.path)).unwrap_or_default()
+        };
+        let cur = match self.tabs.iter().find(|t| t.path.as_deref().map(git::path_key) == Some(git::path_key(&path))) {
+            Some(t) => t.text.clone(),
+            None if f.change == git::Change::Deleted => String::new(),
+            None => match std::fs::read(&path) {
+                Ok(b) if !project::is_binary(&b) => String::from_utf8_lossy(&b).replace("\r\n", "\n"),
+                Ok(_) => {
+                    self.set_status("Binair bestand", true);
+                    return;
+                }
+                Err(e) => {
+                    self.set_status(format!("Kan niet lezen: {e}"), true);
+                    return;
+                }
+            },
+        };
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+        self.compare = Some(Compare::new(name, "HEAD".into(), "Huidige versie".into(), &head, &cur));
+    }
+
+    fn compare_ui(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.compare else { return };
+        let mut open = true;
+        let font = FontId::monospace((self.persist.font_size - 1.5).max(9.0));
+        egui::Window::new(format!("Vergelijken: {}", c.title))
+            .id(Id::new("compare_win"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([1000.0, 600.0])
+            .frame(egui::Frame::window(&ctx.style()).fill(th().panel).inner_margin(Margin::same(10.0)))
+            .show(ctx, |ui| {
+                let starts = change_starts(&c.rows);
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() / 2.0;
+                    ui.allocate_ui(vec2(w, 20.0), |ui| {
+                        ui.label(RichText::new(&c.left_title).strong().color(th().heading));
+                    });
+                    ui.label(RichText::new(&c.right_title).strong().color(th().heading));
+                });
+                ui.horizontal(|ui| {
+                    if starts.is_empty() {
+                        ui.label(RichText::new("Geen verschillen").color(th().ok));
+                    } else {
+                        ui.label(RichText::new(format!("{} wijziging(en)", starts.len())).color(th().text_dim));
+                        let cur = c.jump.unwrap_or(0);
+                        if ui.small_button("▲").on_hover_text("Vorige wijziging").clicked() {
+                            c.jump = starts.iter().rev().find(|&&s| s < cur).or(starts.last()).copied();
+                        }
+                        if ui.small_button("▼").on_hover_text("Volgende wijziging").clicked() {
+                            c.jump = starts.iter().find(|&&s| s > cur || (c.jump.is_none() && s >= cur)).or(starts.first()).copied();
+                        }
+                    }
+                });
+                ui.separator();
+                let h = ui.available_height().max(100.0);
+                let mut j = c.jump;
+                side_by_side_ui(ui, &c.rows, &font, "compare_rows", h, &mut j);
+            });
+        if !open {
+            self.compare = None;
+        }
     }
 
     /// Wisselt naar terminal `i` (de huidige gaat terug in zijn eigen plek).
@@ -7230,6 +7792,9 @@ impl SuosStorm {
             edit::line_col(&t.text, cur).0
         };
         let mut conflict_act: Option<ConflictAct> = None;
+        // .http-bestand: verzoek onder de cursor
+        let http_req = if is_http_file(self.tabs[idx].path.as_deref()) { http::request_at(&self.tabs[idx].text, conflict_line) } else { None };
+        let mut run_http = false;
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -7269,6 +7834,17 @@ impl SuosStorm {
 
         if !conflicts.is_empty() || conflict_status {
             conflict_act = conflict_bar(ui, &conflicts, conflict_line);
+        }
+        if let Some(req) = &http_req {
+            egui::Frame::none().fill(th().panel_dark).inner_margin(Margin::symmetric(8.0, 3.0)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("▶ Uitvoeren").color(th().ok)).on_hover_text("Ctrl+Enter").clicked() {
+                        run_http = true;
+                    }
+                    ui.label(RichText::new(&req.method).strong().color(th().keyword));
+                    ui.add(egui::Label::new(RichText::new(&req.url).monospace().color(th().text_dim)).truncate());
+                });
+            });
         }
         egui::ScrollArea::both()
             .id_source(("editor_scroll", uid))
@@ -7654,6 +8230,9 @@ impl SuosStorm {
             }
         }
 
+        if run_http {
+            self.run_http(&ctx);
+        }
         if let (Some(l), Some(p)) = (edit_bp, self.tabs[idx].path.clone()) {
             self.edit_breakpoint(&p, l + 1);
         }
@@ -8270,7 +8849,7 @@ impl SuosStorm {
                     });
                 });
             }
-            Dialog::History { uid, list, sel, old } => {
+            Dialog::History { uid, list, sel, old, sides } => {
                 match self.tabs.iter().position(|t| t.uid == *uid) {
                     None => keep = false,
                     Some(idx) => {
@@ -8310,8 +8889,28 @@ impl SuosStorm {
                                             ui.label(RichText::new("Deze versie kan niet gelezen worden").color(th().err));
                                             return;
                                         };
-                                        ui.label(RichText::new("− in deze versie, + in de huidige tekst").small().color(th().text_dim));
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(if *sides { "Links deze versie, rechts de huidige tekst" } else { "− in deze versie, + in de huidige tekst" }).small().color(th().text_dim));
+                                            ui.checkbox(sides, "Naast elkaar");
+                                        });
                                         let cur = &self.tabs[idx].text;
+                                        if *sides {
+                                            let rows = srows(old_text, cur);
+                                            let font = FontId::monospace((self.persist.font_size - 1.5).max(9.0));
+                                            let mut j = None;
+                                            side_by_side_ui(ui, &rows, &font, "hist_sides", 430.0, &mut j);
+                                            ui.add_space(6.0);
+                                            ui.horizontal(|ui| {
+                                                if ui.button("Deze versie terugzetten").clicked() {
+                                                    restore = Some(old_text.clone());
+                                                    keep = false;
+                                                }
+                                                if ui.button("Sluiten").clicked() {
+                                                    keep = false;
+                                                }
+                                            });
+                                            return;
+                                        }
                                         let d = history::diff_lines(old_text, cur);
                                         // alleen wijzigingen met 3 regels context
                                         let changed: Vec<usize> = d.iter().enumerate().filter(|(_, x)| x.0 != history::Line::Same).map(|(i, _)| i).collect();
@@ -9089,6 +9688,10 @@ fn conflict_bar(ui: &mut egui::Ui, conflicts: &[git::Conflict], cl: usize) -> Op
     act
 }
 
+fn is_http_file(p: Option<&Path>) -> bool {
+    p.and_then(|p| p.extension()).map(|e| e.eq_ignore_ascii_case("http") || e.eq_ignore_ascii_case("rest")).unwrap_or(false)
+}
+
 /// Kleurt de uitvoer van `git diff` / `git show` (maximaal 5000 regels).
 fn diff_job(d: &str, font: &FontId) -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -9326,6 +9929,7 @@ impl eframe::App for SuosStorm {
         self.central_ui(ctx);
         self.palette_ui(ctx);
         self.dialogs_ui(ctx);
+        self.compare_ui(ctx);
 
         if let Some(p) = self.pending_project.take() {
             if p.is_dir() {
