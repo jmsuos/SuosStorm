@@ -299,6 +299,9 @@ enum Action {
     RunTests,
     ToggleTests,
     CompareWithFile,
+    ExtractVariable,
+    Refactor,
+    SplitEditor,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -323,7 +326,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
     Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests,
-    Action::CompareWithFile,
+    Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
 ];
 
 impl Action {
@@ -421,6 +424,9 @@ impl Action {
             Action::RunTests => "Tests uitvoeren",
             Action::ToggleTests => "Testresultaten",
             Action::CompareWithFile => "Vergelijken met bestand…",
+            Action::ExtractVariable => "Variabele extraheren",
+            Action::Refactor => "Refactorings van de taalserver…",
+            Action::SplitEditor => "Editor naast elkaar aan/uit",
         }
     }
 
@@ -477,6 +483,8 @@ impl Action {
             Action::EditBreakpoint => "Ctrl+Shift+F8 / rechtsklik",
             Action::RunHttp => "Ctrl+Enter (in .http)",
             Action::RunTests => "Ctrl+Shift+F10",
+            Action::ExtractVariable => "Ctrl+Alt+V",
+            Action::Refactor => "Ctrl+Alt+Shift+T",
             Action::ToggleDebug => "Alt+5",
             Action::RenameSymbol => "Shift+F6",
             Action::FormatCode => "Ctrl+Alt+L",
@@ -1070,6 +1078,13 @@ struct SuosStorm {
     actions: Option<(u64, Vec<lsp::CodeAction>, usize)>,
     act_seq: u64,
     act_want: Option<(u64, u64)>,
+    /// soort van de laatst gevraagde code actions (None = alles, Some("refactor"))
+    act_only: Option<&'static str>,
+    /// editor naast elkaar: tab (uid) in het andere vak, en staat dat vak rechts?
+    split: Option<u64>,
+    split_right: bool,
+    /// actieve tab (uid) in het vorige frame
+    split_last: u64,
     /// symbool onder de cursor: (tab-uid, rev, bereiken als (regel, tekenkolom))
     doc_hl: Option<(u64, u64, Vec<((usize, usize), (usize, usize))>)>,
     /// laatste cursorstand voor documentHighlight: (uid, rev, cursor, sinds, verstuurd)
@@ -1610,6 +1625,10 @@ impl SuosStorm {
             actions: None,
             act_seq: 0,
             act_want: None,
+            act_only: None,
+            split: None,
+            split_right: true,
+            split_last: 0,
             doc_hl: None,
             doc_hl_req: (0, 0, 0, 0.0, true),
             ws_syms: (0, String::new(), Vec::new()),
@@ -2141,6 +2160,9 @@ impl SuosStorm {
             Action::ShowBookmarks => self.open_palette("*"),
             Action::ToggleTodo => self.toggle_bottom(Bottom::Todo),
             Action::RunHttp => self.run_http(ctx),
+            Action::ExtractVariable => self.extract_variable(ctx),
+            Action::Refactor => self.show_actions(ctx, Some("refactor")),
+            Action::SplitEditor => self.toggle_split(),
             Action::RunTests => self.run_tests(ctx, String::new()),
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
             Action::CompareWithFile => {
@@ -3214,7 +3236,12 @@ impl SuosStorm {
                     if self.act_want == Some((uid, seq)) {
                         self.act_want = None;
                         if actions.is_empty() {
-                            self.set_status("Geen quick fixes of acties op deze plek", false);
+                            let msg = if self.act_only.is_some() {
+                                "Geen refactorings op deze plek (selecteer eerst code; Variabele extraheren: Ctrl+Alt+V)"
+                            } else {
+                                "Geen quick fixes of acties op deze plek"
+                            };
+                            self.set_status(msg, false);
                         } else {
                             self.close_completion();
                             self.actions = Some((uid, actions, 0));
@@ -3424,6 +3451,11 @@ impl SuosStorm {
 
     /// Alt+Enter: quick fixes en refactorings op de cursor of selectie.
     fn show_intentions(&mut self, ctx: &egui::Context) {
+        self.show_actions(ctx, None);
+    }
+
+    /// Vraagt code actions op (quick fixes, of met `only` bijv. alleen refactorings).
+    fn show_actions(&mut self, ctx: &egui::Context, only: Option<&'static str>) {
         let Some(t) = self.tabs.get(self.active) else { return };
         let Some(path) = t.path.clone() else { return };
         let (a, b) = get_sel(ctx, t.editor_id()).unwrap_or(t.sel);
@@ -3442,8 +3474,11 @@ impl SuosStorm {
             .collect();
         self.lsp_sync(Some(self.active));
         self.act_seq += 1;
-        if self.lsp.code_actions(&path, range, &diags, uid, self.act_seq) {
+        if self.lsp.code_actions(&path, range, &diags, only, uid, self.act_seq) {
             self.act_want = Some((uid, self.act_seq));
+            self.act_only = only;
+        } else if only.is_some() {
+            self.set_status("Geen refactorings: geen taalserver actief voor dit bestand (Variabele extraheren: Ctrl+Alt+V)", false);
         } else {
             self.set_status("Geen quick fixes: geen taalserver actief voor dit bestand", false);
         }
@@ -5027,7 +5062,11 @@ impl SuosStorm {
             .get(self.active)
             .filter(|t| is_http_file(t.path.as_deref()) && ctx.memory(|m| m.has_focus(t.editor_id())))
             .is_some();
-        let a = if http_tab && k(ctrl, Key::Enter) {
+        let a = if k(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::T) {
+            Some(Action::Refactor)
+        } else if k(ca, Key::V) {
+            Some(Action::ExtractVariable)
+        } else if http_tab && k(ctrl, Key::Enter) {
             Some(Action::RunHttp)
         } else if k(cs, Key::F10) {
             Some(Action::RunTests)
@@ -5282,8 +5321,15 @@ impl SuosStorm {
                                 Some(Action::Complete),
                                 None,
                                 Some(Action::ShowIntentions),
-                                Some(Action::RenameSymbol),
                                 Some(Action::FormatCode),
+                            ],
+                        );
+                        ui.menu_button("Refactoren", |ui| {
+                            self.menu_items(ui, &[Some(Action::RenameSymbol), Some(Action::ExtractVariable), Some(Action::Refactor)]);
+                        });
+                        self.menu_items(
+                            ui,
+                            &[
                                 None,
                                 Some(Action::FoldCollapse),
                                 Some(Action::FoldExpand),
@@ -5331,6 +5377,8 @@ impl SuosStorm {
                                 Some(Action::ToggleDebug),
                                 Some(Action::ToggleTodo),
                                 Some(Action::ToggleTests),
+                                None,
+                                Some(Action::SplitEditor),
                                 None,
                                 Some(Action::ZoomIn),
                                 Some(Action::ZoomOut),
@@ -6578,6 +6626,82 @@ impl SuosStorm {
         });
     }
 
+    // ─────────── Refactoren ───────────
+
+    /// Ctrl+Alt+V: de selectie in een nieuwe variabele zetten en die meteen laten hernoemen.
+    fn extract_variable(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        if t.read_only {
+            return;
+        }
+        let style = match t.lang {
+            Lang::Php => edit::VarStyle::Php,
+            Lang::JavaScript | Lang::TypeScript => edit::VarStyle::Js,
+            Lang::Python => edit::VarStyle::Python,
+            Lang::Rust => edit::VarStyle::Rust,
+            _ => {
+                self.set_status("Variabele extraheren werkt in PHP, JavaScript, TypeScript, Python en Rust", true);
+                return;
+            }
+        };
+        let id = t.editor_id();
+        let (a, b) = get_sel(ctx, id).unwrap_or(t.sel);
+        if a == b {
+            self.set_status("Selecteer eerst de uitdrukking die een variabele moet worden", false);
+            return;
+        }
+        match edit::extract_variable(&mut t.text, a.min(b), a.max(b), style) {
+            Some(at) => {
+                t.dirty = true;
+                t.rev += 1;
+                // cursor in de nieuwe naam (na de $) en meteen hernoemen
+                let ci = at + usize::from(style == edit::VarStyle::Php);
+                t.sel = (ci, ci);
+                set_sel(ctx, id, ci, ci);
+                self.start_rename(ctx);
+            }
+            None => self.set_status("Selecteer een uitdrukking op één regel", false),
+        }
+    }
+
+    // ─────────── Editor naast elkaar ───────────
+
+    /// Zet een tweede editorvak aan (met de vorige tab) of uit.
+    fn toggle_split(&mut self) {
+        if self.split.take().is_some() {
+            return;
+        }
+        let Some(cur) = self.tabs.get(self.active).map(|t| t.uid) else { return };
+        let other = if self.split_last != cur && self.tabs.iter().any(|t| t.uid == self.split_last) {
+            Some(self.split_last)
+        } else {
+            self.tabs.iter().map(|t| t.uid).find(|u| *u != cur)
+        };
+        match other {
+            Some(u) => {
+                self.split = Some(u);
+                self.split_right = true;
+            }
+            None => self.set_status("Open een tweede bestand om naast elkaar te bekijken", false),
+        }
+    }
+
+    /// Opent tab `i` in het andere vak.
+    fn open_in_split(&mut self, i: usize) {
+        let Some(u) = self.tabs.get(i).map(|t| t.uid) else { return };
+        if i == self.active {
+            // dezelfde tab: de vorige tab wordt actief, deze gaat naar het andere vak
+            let other = self.tabs.iter().position(|t| t.uid != u && t.uid == self.split_last).or_else(|| self.tabs.iter().position(|t| t.uid != u));
+            let Some(o) = other else {
+                self.set_status("Open een tweede bestand om naast elkaar te bekijken", false);
+                return;
+            };
+            self.active = o;
+        }
+        self.split = Some(u);
+        self.split_right = true;
+    }
+
     // ─────────── HTTP-client ───────────
 
     /// Voert het verzoek uit waar de cursor in staat (in een .http-bestand).
@@ -7302,10 +7426,71 @@ impl SuosStorm {
                     ui.ctx().request_repaint();
                     return;
                 }
-                if self.find.open {
-                    self.findbar_ui(ui);
+                let act_uid = self.tabs[self.active.min(self.tabs.len() - 1)].uid;
+                // tab uit het andere vak aangeklikt in de tabbalk: vakken wisselen van inhoud
+                if self.split == Some(act_uid) {
+                    self.split = Some(self.split_last).filter(|u| *u != act_uid && self.tabs.iter().any(|t| t.uid == *u));
+                    self.split_right = !self.split_right;
                 }
-                self.editor_ui(ui);
+                let other = self.split.and_then(|u| self.tabs.iter().position(|t| t.uid == u));
+                if other.is_none() {
+                    self.split = None;
+                }
+                match other {
+                    None => {
+                        if self.find.open {
+                            self.findbar_ui(ui);
+                        }
+                        self.editor_ui(ui, self.active);
+                    }
+                    Some(o) => {
+                        let avail = ui.available_size();
+                        let w = ((avail.x - 1.0) / 2.0).floor();
+                        let act = self.active;
+                        let mut clicked_other = false;
+                        ui.horizontal_top(|ui| {
+                            for left in [true, false] {
+                                let is_act = left != self.split_right;
+                                ui.allocate_ui_with_layout(vec2(w, avail.y), egui::Layout::top_down(Align::Min), |ui| {
+                                    ui.set_width(w);
+                                    ui.set_height(avail.y);
+                                    let idx = if is_act { act } else { o };
+                                    // kopregel met de bestandsnaam van dit vak
+                                    let title = self.tabs[idx].title();
+                                    let dirty = if self.tabs[idx].dirty { " ●" } else { "" };
+                                    egui::Frame::none().fill(if is_act { th().panel } else { th().panel_dark }).inner_margin(Margin::symmetric(8.0, 2.0)).show(ui, |ui| {
+                                        ui.set_width(w - 16.0);
+                                        let r = ui.add(
+                                            egui::Label::new(RichText::new(format!("{title}{dirty}")).small().color(if is_act { th().heading } else { th().text_dim }))
+                                                .sense(Sense::click()),
+                                        );
+                                        if r.clicked() && !is_act {
+                                            clicked_other = true;
+                                        }
+                                    });
+                                    if is_act && self.find.open {
+                                        self.findbar_ui(ui);
+                                    }
+                                    if self.editor_ui(ui, idx) && !is_act {
+                                        clicked_other = true;
+                                    }
+                                });
+                                if left {
+                                    let (r, _) = ui.allocate_exact_size(vec2(1.0, avail.y), Sense::hover());
+                                    ui.painter().rect_filled(r, 0.0, th().separator);
+                                }
+                            }
+                        });
+                        if clicked_other {
+                            // het andere vak wordt actief; de vakken blijven op hun plek
+                            self.split = Some(act_uid);
+                            self.active = o;
+                            self.split_right = !self.split_right;
+                            self.focus_editor = true;
+                        }
+                    }
+                }
+                self.split_last = self.tabs.get(self.active).map(|t| t.uid).unwrap_or(0);
             });
     }
 
@@ -7413,6 +7598,7 @@ impl SuosStorm {
             CloseOthers(usize),
             CopyPath(usize),
             Reveal(usize),
+            Split(usize),
         }
         let mut acts: Vec<TA> = Vec::new();
         let h = 30.0;
@@ -7491,6 +7677,10 @@ impl SuosStorm {
                                     acts.push(TA::CloseOthers(i));
                                     ui.close_menu();
                                 }
+                                if ui.button("Naast elkaar openen").clicked() {
+                                    acts.push(TA::Split(i));
+                                    ui.close_menu();
+                                }
                                 if t.path.is_some() {
                                     ui.separator();
                                     if ui.button("Pad kopiëren").clicked() {
@@ -7521,6 +7711,7 @@ impl SuosStorm {
                     self.close_tab(i, false);
                     break;
                 }
+                TA::Split(i) => self.open_in_split(i),
                 TA::CloseOthers(i) => {
                     let keep = self.tabs[i].uid;
                     self.tabs.retain(|t| t.uid == keep || t.dirty);
@@ -7671,7 +7862,14 @@ impl SuosStorm {
         }
     }
 
-    fn editor_ui(&mut self, ui: &mut egui::Ui) {
+    /// Tekent de editor voor tab `idx`. Geeft `true` als die editor de focus heeft
+    /// (zo wordt het andere vak bij *naast elkaar* actief na een klik).
+    fn editor_ui(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
+        self.editor_pane(ui, idx);
+        self.tabs.get(idx).map(|t| ui.ctx().memory(|m| m.has_focus(t.editor_id()))).unwrap_or(false)
+    }
+
+    fn editor_pane(&mut self, ui: &mut egui::Ui, idx: usize) {
         let ctx = ui.ctx().clone();
         let font = FontId::monospace(self.persist.font_size);
         let row_h = ui.fonts(|f| f.row_height(&font));
@@ -7681,15 +7879,13 @@ impl SuosStorm {
         } else {
             None
         };
-        let focus_req = std::mem::take(&mut self.focus_editor);
-        let font_key = self.persist.font_size.to_bits();
-        if self.tabs.is_empty() {
+        if idx >= self.tabs.len() {
             return;
         }
-        if self.active >= self.tabs.len() {
-            self.active = 0;
-        }
-        let idx = self.active;
+        // alleen het actieve vak krijgt focus, popups en aanvullen
+        let is_active = idx == self.active;
+        let focus_req = is_active && std::mem::take(&mut self.focus_editor);
+        let font_key = self.persist.font_size.to_bits();
         let diags: Vec<lsp::Diag> = self.tab_diags(idx).into_iter().filter(|d| d.severity <= 3).collect();
         let mut line_sev: HashMap<usize, u8> = HashMap::new();
         for d in &diags {
@@ -7793,7 +7989,7 @@ impl SuosStorm {
         };
         let mut conflict_act: Option<ConflictAct> = None;
         // .http-bestand: verzoek onder de cursor
-        let http_req = if is_http_file(self.tabs[idx].path.as_deref()) { http::request_at(&self.tabs[idx].text, conflict_line) } else { None };
+        let http_req = if is_active && is_http_file(self.tabs[idx].path.as_deref()) { http::request_at(&self.tabs[idx].text, conflict_line) } else { None };
         let mut run_http = false;
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
@@ -8309,6 +8505,10 @@ impl SuosStorm {
         // Klik in de kantlijn → breakpoint aan/uit
         if let (Some(l), Some(p)) = (toggle_bp, self.tabs[idx].path.clone()) {
             self.toggle_breakpoint(&p, l + 1);
+        }
+
+        if !is_active {
+            return;
         }
 
         // Ctrl+klik → ga naar definitie
