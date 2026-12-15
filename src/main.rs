@@ -150,6 +150,8 @@ struct Persist {
     intelephense_key: String,
     /// thema-id (zie theme.rs)
     theme: String,
+    /// shell voor nieuwe terminals
+    shell: String,
     /// inspringen per taal (naam uit `Lang::name`): (breedte, tabs)
     lang_indent: HashMap<String, (usize, bool)>,
     /// bladwijzers: (bestand, regel 0-gebaseerd)
@@ -186,6 +188,7 @@ impl Default for Persist {
             format_on_save: false,
             intelephense_key: String::new(),
             theme: "vice".into(),
+            shell: "cmd".into(),
             lang_indent: HashMap::new(),
             bookmarks: Vec::new(),
         }
@@ -665,6 +668,12 @@ enum TLine {
 }
 
 struct Term {
+    /// naam van het tabblad
+    name: String,
+    /// shell voor getypte opdrachten (`terminal::SHELLS`)
+    shell: String,
+    /// samenvoegen van uitvoer tot regels (onvolledige laatste regel, \r)
+    feed: terminal::Feed,
     lines: Vec<(String, TLine)>,
     input: String,
     job: Option<terminal::Job>,
@@ -672,6 +681,61 @@ struct Term {
     hist: Option<usize>,
     cwd: PathBuf,
     focus: bool,
+}
+
+impl Term {
+    fn new(name: String, cwd: PathBuf, shell: String) -> Self {
+        let hint = format!("{} — typ een commando en druk op Enter. Draait er een proces, dan gaat wat je typt naar dat proces.", terminal::shell_name(&shell));
+        Term {
+            name,
+            shell,
+            feed: terminal::Feed::default(),
+            lines: vec![(hint, TLine::Info)],
+            input: String::new(),
+            job: None,
+            history: Vec::new(),
+            hist: None,
+            cwd,
+            focus: false,
+        }
+    }
+
+    /// Verwerkt de uitvoer van het lopende proces.
+    fn poll(&mut self) {
+        let mut done = false;
+        if let Some(job) = &self.job {
+            while let Ok(m) = job.rx.try_recv() {
+                match m {
+                    terminal::Msg::Out(s) => terminal::feed(&mut self.lines, &mut self.feed, TLine::Out, &s),
+                    terminal::Msg::Err(s) => terminal::feed(&mut self.lines, &mut self.feed, TLine::Err, &s),
+                    terminal::Msg::Done(code) => {
+                        let c = code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+                        self.feed = terminal::Feed::default();
+                        self.lines.push((format!("Proces beëindigd met exitcode {c}"), TLine::Info));
+                        done = true;
+                    }
+                }
+            }
+        }
+        if done {
+            self.job = None;
+        }
+        if self.lines.len() > 10_000 {
+            let cut = self.lines.len() - 10_000;
+            self.lines.drain(0..cut);
+        }
+    }
+
+    /// Stuurt een regel invoer naar het lopende proces en toont hem achter de vraag.
+    fn send_input(&mut self, input: &str) {
+        let Some(job) = &self.job else { return };
+        if job.send_line(input) {
+            let kind = if self.feed.open { self.lines.last().map(|l| l.1).unwrap_or(TLine::Cmd) } else { TLine::Cmd };
+            terminal::feed(&mut self.lines, &mut self.feed, kind, &format!("{input}\n"));
+        } else {
+            self.lines.push(("Het proces neemt geen invoer meer aan.".into(), TLine::Err));
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -865,7 +929,10 @@ struct SuosStorm {
     find: FindBar,
     palette: Palette,
     fif: FindInFiles,
+    /// actieve terminal; de andere staan in `term_tabs` (de plek van de actieve is `None`)
     term: Term,
+    term_tabs: Vec<Option<Term>>,
+    term_i: usize,
     bottom: Bottom,
     completion: Option<Completion>,
     /// Selectie uitbreiden: (tab-uid, eerdere selecties, laatst gezette selectie)
@@ -1387,6 +1454,7 @@ impl SuosStorm {
         theme::set(&persist.theme);
         setup_style(&cc.egui_ctx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let shell = if terminal::SHELLS.iter().any(|s| s.0 == persist.shell) { persist.shell.clone() } else { terminal::SHELLS[0].0.to_string() };
         let mut app = SuosStorm {
             persist,
             root: None,
@@ -1402,18 +1470,9 @@ impl SuosStorm {
             find: FindBar::default(),
             palette: Palette::default(),
             fif: FindInFiles::default(),
-            term: Term {
-                lines: vec![(
-                    "SuosStorm terminal — typ een commando en druk op Enter.".into(),
-                    TLine::Info,
-                )],
-                input: String::new(),
-                job: None,
-                history: Vec::new(),
-                hist: None,
-                cwd,
-                focus: false,
-            },
+            term: Term::new("1".into(), cwd, shell),
+            term_tabs: vec![None],
+            term_i: 0,
             bottom: Bottom::Terminal,
             completion: None,
             sel_hist: (0, Vec::new(), (0, 0)),
@@ -3883,7 +3942,14 @@ impl SuosStorm {
         self.term_run(cmd, ctx);
     }
 
+    /// Voert een opdracht van SuosStorm zelf uit (uitvoeren, debuggen) via cmd.
     fn term_run(&mut self, cmd: String, ctx: &egui::Context) {
+        self.term_exec(cmd, ctx, false);
+    }
+
+    /// Voert een opdracht uit in de actieve terminal; `typed` = door de gebruiker getypt
+    /// (dan met de shell van die terminal).
+    fn term_exec(&mut self, cmd: String, ctx: &egui::Context, typed: bool) {
         let cmd = cmd.trim().to_string();
         if cmd.is_empty() {
             return;
@@ -3935,7 +4001,9 @@ impl SuosStorm {
             ));
             return;
         }
-        match terminal::spawn(&cmd, &self.term.cwd, Self::repaint_fn(ctx)) {
+        let shell = if typed { self.term.shell.clone() } else { "cmd".to_string() };
+        self.term.feed = terminal::Feed::default();
+        match terminal::spawn_in(&shell, &cmd, &self.term.cwd, Self::repaint_fn(ctx)) {
             Ok(j) => self.term.job = Some(j),
             Err(e) => self.term.lines.push((format!("Kon niet starten: {e}"), TLine::Err)),
         }
@@ -4947,26 +5015,9 @@ impl SuosStorm {
                 self.todo_rx = None;
             }
         }
-        let mut done = false;
-        if let Some(job) = &self.term.job {
-            while let Ok(m) = job.rx.try_recv() {
-                match m {
-                    terminal::Msg::Out(s) => self.term.lines.push((s, TLine::Out)),
-                    terminal::Msg::Err(s) => self.term.lines.push((s, TLine::Err)),
-                    terminal::Msg::Done(code) => {
-                        let c = code.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
-                        self.term.lines.push((format!("Proces beëindigd met exitcode {c}"), TLine::Info));
-                        done = true;
-                    }
-                }
-            }
-        }
-        if done {
-            self.term.job = None;
-        }
-        if self.term.lines.len() > 10_000 {
-            let cut = self.term.lines.len() - 10_000;
-            self.term.lines.drain(0..cut);
+        self.term.poll();
+        for t in self.term_tabs.iter_mut().flatten() {
+            t.poll();
         }
         if self.tree_refreshed.elapsed() > Duration::from_secs(3) {
             self.tree_cache.clear();
@@ -5728,6 +5779,11 @@ impl SuosStorm {
                             if self.bottom == Bottom::Terminal {
                                 if ui.small_button("Wissen").clicked() {
                                     self.term.lines.clear();
+                                    self.term.feed = terminal::Feed::default();
+                                }
+                                if ui.small_button("Kopiëren").on_hover_text("Alle uitvoer naar het klembord").clicked() {
+                                    let all: Vec<String> = self.term.lines.iter().map(|l| terminal::strip_ansi(&l.0)).collect();
+                                    ui.ctx().copy_text(all.join("\n"));
                                 }
                                 if self.term.job.is_some() && ui.small_button("Stop").clicked() {
                                     self.pending.push(Action::StopRun);
@@ -6326,10 +6382,99 @@ impl SuosStorm {
         });
     }
 
+    /// Wisselt naar terminal `i` (de huidige gaat terug in zijn eigen plek).
+    fn switch_term(&mut self, i: usize) {
+        if i == self.term_i || i >= self.term_tabs.len() {
+            return;
+        }
+        let Some(t) = self.term_tabs[i].take() else { return };
+        let old = std::mem::replace(&mut self.term, t);
+        self.term_tabs[self.term_i] = Some(old);
+        self.term_i = i;
+        self.term.focus = true;
+    }
+
+    fn new_term(&mut self, shell: String) {
+        let n = (1..).find(|n| {
+            let s = n.to_string();
+            self.term.name != s && !self.term_tabs.iter().flatten().any(|t| t.name == s)
+        });
+        let cwd = self.term.cwd.clone();
+        self.term_tabs.push(Some(Term::new(n.unwrap_or(1).to_string(), cwd, shell)));
+        self.switch_term(self.term_tabs.len() - 1);
+    }
+
+    fn close_term(&mut self, i: usize) {
+        if self.term_tabs.len() <= 1 || i >= self.term_tabs.len() {
+            return;
+        }
+        if i == self.term_i {
+            let other = if i == 0 { 1 } else { i - 1 };
+            self.switch_term(other);
+        }
+        if let Some(t) = self.term_tabs.remove(i) {
+            if let Some(j) = &t.job {
+                j.kill();
+            }
+        }
+        if self.term_i > i {
+            self.term_i -= 1;
+        }
+    }
+
     fn terminal_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let font = FontId::monospace((self.persist.font_size - 1.0).max(9.0));
         let row_h = ui.fonts(|f| f.row_height(&font));
+        // ── tabbladen
+        let mut switch: Option<usize> = None;
+        let mut close: Option<usize> = None;
+        let mut new_shell: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            for i in 0..self.term_tabs.len() {
+                let t = if i == self.term_i { &self.term } else { self.term_tabs[i].as_ref().unwrap_or(&self.term) };
+                let busy = if t.job.is_some() { " ●" } else { "" };
+                let label = format!("{}: {}{busy}", t.name, t.shell);
+                let r = ui.selectable_label(i == self.term_i, RichText::new(label).small()).on_hover_text(terminal::shell_name(&t.shell));
+                if r.clicked() {
+                    switch = Some(i);
+                }
+                if r.middle_clicked() {
+                    close = Some(i);
+                }
+                if self.term_tabs.len() > 1 && ui.small_button("×").on_hover_text("Terminal sluiten (stopt het proces)").clicked() {
+                    close = Some(i);
+                }
+            }
+            ui.menu_button("+", |ui| {
+                for (k, n) in terminal::SHELLS {
+                    if ui.button(*n).clicked() {
+                        new_shell = Some(k.to_string());
+                        ui.close_menu();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Nieuwe terminal");
+            if self.term.job.is_some() {
+                ui.separator();
+                if ui.small_button("Einde invoer").on_hover_text("Stdin sluiten (zoals Ctrl+Z / Ctrl+D)").clicked() {
+                    if let Some(j) = &self.term.job {
+                        j.close_stdin();
+                    }
+                }
+            }
+        });
+        if let Some(i) = switch {
+            self.switch_term(i);
+        }
+        if let Some(i) = close {
+            self.close_term(i);
+        }
+        if let Some(sh) = new_shell {
+            self.new_term(sh);
+        }
         let input_h = row_h + 14.0;
         let avail = (ui.available_height() - input_h).max(row_h);
         egui::ScrollArea::both()
@@ -6346,10 +6491,22 @@ impl SuosStorm {
                         TLine::Err => th().err,
                         TLine::Info => th().text_dim,
                     };
-                    ui.add(
-                        egui::Label::new(RichText::new(s).font(font.clone()).color(col))
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                    );
+                    if s.contains('\u{1b}') {
+                        let mut job = LayoutJob::default();
+                        for sp in terminal::ansi_spans(s) {
+                            let mut c = sp.fg.map(|i| th().ansi[i as usize]).unwrap_or(col);
+                            if sp.bold && sp.fg.is_none() {
+                                c = th().heading;
+                            }
+                            job.append(&sp.text, 0.0, TextFormat { font_id: font.clone(), color: c, ..Default::default() });
+                        }
+                        ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                    } else {
+                        ui.add(
+                            egui::Label::new(RichText::new(s).font(font.clone()).color(col))
+                                .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                    }
                 }
             });
         ui.horizontal(|ui| {
@@ -6360,7 +6517,12 @@ impl SuosStorm {
             } else {
                 cwd
             };
-            ui.label(RichText::new(format!("{short}>")).font(font.clone()).color(th().accent));
+            let running = self.term.job.is_some();
+            if running {
+                ui.label(RichText::new("invoer ›").font(font.clone()).color(th().warn));
+            } else {
+                ui.label(RichText::new(format!("{short}>")).font(font.clone()).color(th().accent));
+            }
             let id = Id::new("term_input");
             let focused = ctx.memory(|m| m.has_focus(id));
             if focused && !self.term.history.is_empty() {
@@ -6395,14 +6557,18 @@ impl SuosStorm {
                     .font(font.clone())
                     .frame(false)
                     .desired_width(f32::INFINITY)
-                    .hint_text("commando…"),
+                    .hint_text(if running { "invoer voor het lopende proces…" } else { "commando…" }),
             );
             if std::mem::take(&mut self.term.focus) {
                 r.request_focus();
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 let cmd = std::mem::take(&mut self.term.input);
-                self.term_run(cmd, &ctx);
+                if running {
+                    self.term.send_input(&cmd);
+                } else {
+                    self.term_exec(cmd, &ctx, true);
+                }
                 r.request_focus();
             }
         });
@@ -8624,6 +8790,20 @@ impl SuosStorm {
                             ui.checkbox(&mut self.persist.show_structure, "Structuur");
                             ui.checkbox(&mut self.persist.show_bottom, "Terminal");
                         });
+                        ui.end_row();
+                        ui.label("Terminal");
+                        egui::ComboBox::from_id_source("shell")
+                            .selected_text(terminal::shell_name(&self.persist.shell))
+                            .show_ui(ui, |ui| {
+                                for (k, n) in terminal::SHELLS {
+                                    if ui.selectable_label(self.persist.shell == *k, *n).clicked() {
+                                        self.persist.shell = k.to_string();
+                                        if self.term.job.is_none() && self.term_tabs.len() == 1 {
+                                            self.term.shell = k.to_string();
+                                        }
+                                    }
+                                }
+                            });
                         ui.end_row();
                         ui.label("Foutcontrole");
                         ui.checkbox(&mut self.persist.markup_check, "Ingebouwde XML/XHTML/HTML-controle");
