@@ -73,6 +73,8 @@ pub struct Theme {
     pub diff_del_bg: Color32,
     pub separator: Color32,
     pub bracket: Color32,
+    /// ANSI-kleuren voor de terminal: 0–7 normaal, 8–15 fel
+    pub ansi: [Color32; 16],
     /// kleurstops voor neon-verlooplijnen (menubalk, actieve tab)
     pub grad: [Color32; 4],
 }
@@ -140,6 +142,7 @@ pub const VICE: Theme = Theme {
     diff_del_bg: c(0x4A1832),
     separator: c(0x2E2357),
     bracket: c(0x2DE2E6),
+    ansi: [c(0x3A2F5E), c(0xFF5C8A), c(0x5CF2B0), c(0xFFD166), c(0x6CA8FF), c(0xFF6AD5), c(0x2DE2E6), c(0xD8CFF5), c(0x7A6BAB), c(0xFF85A6), c(0x8AFFC9), c(0xFFE08F), c(0x98C2FF), c(0xFF99E3), c(0x7AF0F2), c(0xFFFFFF)],
     grad: [c(0xFF4FA3), c(0xFF9F43), c(0xA26BFF), c(0x2DE2E6)],
 };
 
@@ -202,6 +205,7 @@ pub const NEON: Theme = Theme {
     diff_del_bg: c(0x40102A),
     separator: c(0x1A2444),
     bracket: c(0xFF2BD6),
+    ansi: [c(0x3A3F5A), c(0xFF4D6D), c(0x39FF88), c(0xFFE14D), c(0x4DA6FF), c(0xFF4DFF), c(0x00F0FF), c(0xD0D0E0), c(0x6B7290), c(0xFF7A90), c(0x7DFFB0), c(0xFFEC85), c(0x85C2FF), c(0xFF85FF), c(0x66F7FF), c(0xFFFFFF)],
     grad: [c(0x00F0FF), c(0x5AA9FF), c(0xB58CFF), c(0xFF2BD6)],
 };
 
@@ -264,6 +268,7 @@ pub const OCEAN: Theme = Theme {
     diff_del_bg: c(0xFBDDE3),
     separator: c(0xE8D6CC),
     bracket: c(0x00A3AD),
+    ansi: [c(0x1E2A35), c(0xB03A2E), c(0x1D7A45), c(0x8A5D00), c(0x1F5FBF), c(0x8E2A8E), c(0x0B6F78), c(0x5E6A78), c(0x45525F), c(0xC4402F), c(0x1F8A4C), c(0x9A6800), c(0x2A6BCB), c(0xA0349F), c(0x0E7F89), c(0x2E3943)],
     grad: [c(0xFF6FB5), c(0xFFB074), c(0xC79BFF), c(0x4FD8DE)],
 };
 
@@ -326,6 +331,7 @@ pub const DARCULA: Theme = Theme {
     diff_del_bg: c(0x402C2C),
     separator: c(0x3A3C3E),
     bracket: c(0x7A8896),
+    ansi: [c(0x5A5D60), c(0xFF6B68), c(0xA8C023), c(0xD6BF55), c(0x5394EC), c(0xAE8ABE), c(0x299999), c(0xA9B7C6), c(0x7A7E82), c(0xFF8785), c(0xC0D73F), c(0xE6CF67), c(0x7EAEF1), c(0xC9A5D9), c(0x6CB8B8), c(0xFFFFFF)],
     grad: [c(0x4A9EFF), c(0x4A9EFF), c(0x9B6BFF), c(0x9B6BFF)],
 };
 
@@ -391,6 +397,12 @@ mod tests {
             }
             assert!(contrast(t.comment, t.editor_bg) >= 2.0, "{}: comment", t.id);
             assert!(contrast(t.text, t.panel) >= 4.5, "{}: paneeltekst", t.id);
+            // terminalkleuren (behalve zwart en de felle tegenhanger ervan) leesbaar op het paneel
+            for (i, col) in t.ansi.iter().enumerate() {
+                if i != 0 && i != 8 {
+                    assert!(contrast(*col, t.panel) >= 2.5, "{}: ansi {i} {}", t.id, contrast(*col, t.panel));
+                }
+            }
         }
     }
 
