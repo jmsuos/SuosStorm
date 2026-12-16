@@ -189,9 +189,23 @@ impl SuosStorm {
         }
     }
 
+    fn buddy_visible(&self) -> bool {
+        !self.persist.buddy_muted && (self.persist.buddy.is_some() || self.buddy.hatching.is_some())
+    }
+
+    /// Breedte die het maatje naast de invoer inneemt (0 = niet zichtbaar), inclusief tussenruimte.
+    pub(crate) fn buddy_width(&self, ui: &egui::Ui, narrow: bool) -> f32 {
+        if !self.buddy_visible() {
+            return 0.0;
+        }
+        let cw = ui.fonts(|f| f.glyph_width(&FontId::monospace(12.0), 'M'));
+        let chars = if narrow && self.buddy.hatching.is_none() { 9.0 } else { 12.0 };
+        cw * chars + 2.0 * ui.spacing().item_spacing.x
+    }
+
     /// Het maatje rechts naast de invoer; tekst in een ballon erboven.
-    pub(crate) fn buddy_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.persist.buddy_muted || (self.persist.buddy.is_none() && self.buddy.hatching.is_none()) {
+    pub(crate) fn buddy_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, narrow: bool) {
+        if !self.buddy_visible() {
             return;
         }
         self.buddy_load();
@@ -207,7 +221,6 @@ impl SuosStorm {
         if bubble_age.is_some_and(|a| a >= buddy::BUBBLE_TICKS) {
             self.buddy.bubble = None;
         }
-        let narrow = ui.available_width() < 300.0;
         let lines: Vec<String> = if self.buddy.hatching.is_some() {
             buddy::egg(tick as usize).iter().map(|s| s.to_string()).collect()
         } else if narrow {
@@ -233,15 +246,17 @@ impl SuosStorm {
         };
         let name = self.persist.buddy.as_ref().map(|s| s.name.clone()).unwrap_or_else(|| "…".into());
         let font = FontId::monospace(12.0);
+        let max_w = ui.available_width();
         let r = ui
             .vertical(|ui| {
+                ui.set_max_width(max_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (k, l) in lines.iter().enumerate() {
                     let c = if petting.is_some() && k == 0 && !narrow { th().err } else { col };
                     ui.add(egui::Label::new(RichText::new(l).font(font.clone()).color(c)).wrap_mode(egui::TextWrapMode::Extend).selectable(false));
                 }
                 let label = if b.shiny && self.buddy.hatching.is_none() { format!("✨ {name}") } else { name.clone() };
-                ui.add(egui::Label::new(RichText::new(label).small().italics().color(col)).selectable(false));
+                ui.add(egui::Label::new(RichText::new(label).small().italics().color(col)).truncate().selectable(false));
             })
             .response;
         let r = ui.interact(r.rect, Id::new("buddy_sprite"), Sense::click());

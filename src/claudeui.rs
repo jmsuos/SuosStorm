@@ -298,10 +298,14 @@ impl SuosStorm {
         }
         let hint = if self.claude.running() { "Claude is bezig…" } else { "Vraag Claude iets over dit project (Enter = versturen, Shift+Enter = nieuwe regel)" };
         // het /buddy-maatje rechts naast de invoer
+        let narrow = ui.available_width() < 300.0;
+        let bw = self.buddy_width(ui, narrow);
         let mut r = None;
-        ui.with_layout(egui::Layout::right_to_left(Align::Min), |ui| {
-            self.buddy_ui(ui, ctx);
-            ui.with_layout(egui::Layout::top_down(Align::Min), |ui| {
+        ui.horizontal_top(|ui| {
+            let w = (ui.available_width() - bw).max(80.0);
+            let h = ui.available_height();
+            ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
                 let te = egui::TextEdit::multiline(&mut self.claude.input)
                     .id(id)
                     .hint_text(hint)
@@ -310,6 +314,9 @@ impl SuosStorm {
                     .lock_focus(true);
                 r = Some(egui::ScrollArea::vertical().max_height(200.0).id_source("claude_input_scroll").show(ui, |ui| ui.add(te)).inner);
             });
+            if bw > 0.0 {
+                self.buddy_ui(ui, ctx, narrow);
+            }
         });
         let Some(r) = r else { return };
         if self.claude.focus {
