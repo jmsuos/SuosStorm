@@ -130,7 +130,7 @@ fn pump<R: Read + Send + 'static>(mut r: R, tx: Sender<Msg>, err: bool, repaint:
 
 #[cfg(test)]
 pub fn spawn(cmd: &str, cwd: &Path, repaint: Repaint) -> std::io::Result<Job> {
-    spawn_in("cmd", cmd, cwd, repaint)
+    spawn_in(SHELLS[0].0, cmd, cwd, repaint)
 }
 
 pub fn spawn_in(shell: &str, cmd: &str, cwd: &Path, repaint: Repaint) -> std::io::Result<Job> {

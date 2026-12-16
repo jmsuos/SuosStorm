@@ -27,6 +27,8 @@ mod structure;
 mod templates;
 mod terminal;
 mod theme;
+mod update;
+mod updates;
 mod viewer;
 
 use eframe::egui;
@@ -171,6 +173,10 @@ struct Persist {
     templates: Vec<snippet::Template>,
     /// eigen sneltoetsen: actienaam (`{:?}`) → sneltoets ("" = geen)
     keys: HashMap<String, String>,
+    /// dagelijks controleren op een nieuwe versie
+    auto_update: bool,
+    /// laatste controle op updates (Unix-seconden)
+    update_checked: u64,
 }
 
 impl Default for Persist {
@@ -203,11 +209,13 @@ impl Default for Persist {
             format_on_save: false,
             intelephense_key: String::new(),
             theme: "vice".into(),
-            shell: "cmd".into(),
+            shell: terminal::SHELLS[0].0.into(),
             lang_indent: HashMap::new(),
             bookmarks: Vec::new(),
             templates: snippet::defaults(),
             keys: HashMap::new(),
+            auto_update: true,
+            update_checked: 0,
         }
     }
 }
@@ -321,6 +329,7 @@ enum Action {
     InsertTemplate,
     EditTemplates,
     EditKeymap,
+    CheckUpdates,
     Refactor,
     SplitEditor,
 }
@@ -349,7 +358,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests,
     Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
     Action::AddNextOccurrence, Action::RemoveOccurrence, Action::SelectAllOccurrences,
-    Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap,
+    Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap, Action::CheckUpdates,
 ];
 
 impl Action {
@@ -454,6 +463,7 @@ impl Action {
             Action::InsertTemplate => "Live template invoegen…",
             Action::EditTemplates => "Live templates…",
             Action::EditKeymap => "Sneltoetsen aanpassen…",
+            Action::CheckUpdates => "Controleren op updates…",
             Action::Refactor => "Refactorings van de taalserver…",
             Action::SplitEditor => "Editor naast elkaar aan/uit",
         }
@@ -1163,6 +1173,8 @@ struct SuosStorm {
     status: Option<(String, Instant, bool)>,
     focus_editor: bool,
     allow_close: bool,
+    /// bijwerken via GitHub Releases
+    upd: updates::UpdState,
     /// laatste controle op wijzigingen van buitenaf
     disk_checked: Instant,
     window_focused: bool,
@@ -1373,6 +1385,20 @@ fn setup_fonts(ctx: &egui::Context) {
     }
     mono.push(PathBuf::from("C:\\Windows\\Fonts\\JetBrainsMono-Regular.ttf"));
     mono.push(PathBuf::from("C:\\Windows\\Fonts\\consola.ttf"));
+    // macOS en Linux (Ubuntu/Mint)
+    if let Ok(home) = std::env::var("HOME") {
+        mono.push(Path::new(&home).join("Library/Fonts/JetBrainsMono-Regular.ttf"));
+        mono.push(Path::new(&home).join(".local/share/fonts/JetBrainsMono-Regular.ttf"));
+    }
+    for p in [
+        "/Library/Fonts/JetBrainsMono-Regular.ttf",
+        "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+        "/usr/share/fonts/truetype/ubuntu/UbuntuMono-R.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    ] {
+        mono.push(PathBuf::from(p));
+    }
     for p in mono {
         if let Ok(b) = std::fs::read(&p) {
             fonts.font_data.insert("suos_mono".into(), egui::FontData::from_owned(b));
@@ -1384,7 +1410,10 @@ fn setup_fonts(ctx: &egui::Context) {
             break;
         }
     }
-    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
+    let ui_font = ["C:\\Windows\\Fonts\\segoeui.ttf", "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok());
+    if let Some(b) = ui_font {
         fonts.font_data.insert("suos_ui".into(), egui::FontData::from_owned(b));
         fonts
             .families
@@ -1393,7 +1422,10 @@ fn setup_fonts(ctx: &egui::Context) {
             .insert(0, "suos_ui".into());
     }
     // Reserve voor symbolen (⎇, ✖, ⚠, …) die niet in de hoofdlettertypen staan
-    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\seguisym.ttf") {
+    let sym_font = ["C:\\Windows\\Fonts\\seguisym.ttf", "/System/Library/Fonts/Apple Symbols.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok());
+    if let Some(b) = sym_font {
         fonts.font_data.insert("suos_sym".into(), egui::FontData::from_owned(b));
         for fam in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(fam).or_default().push("suos_sym".into());
@@ -1735,6 +1767,7 @@ impl SuosStorm {
             status: None,
             focus_editor: false,
             allow_close: false,
+            upd: Default::default(),
             disk_checked: Instant::now(),
             window_focused: true,
             shift_down: false,
@@ -1782,6 +1815,11 @@ impl SuosStorm {
         // Opdrachtregel: suosstorm.exe <map|bestand>…
         // Opdrachtregel: --thema <vice|neon|ocean|darcula>
         let mut raw: Vec<String> = std::env::args().skip(1).collect();
+        let after_update = raw.iter().any(|a| a == "--na-update");
+        raw.retain(|a| a != "--na-update");
+        if !app.headless {
+            app.update_start(ctx, after_update);
+        }
         if let Some(i) = raw.iter().position(|a| a == "--thema" || a == "--theme") {
             if let Some(id) = raw.get(i + 1).cloned() {
                 app.apply_theme(ctx, &id);
@@ -2304,6 +2342,10 @@ impl SuosStorm {
             Action::InsertTemplate => self.template_list(ctx),
             Action::EditTemplates => self.dialog = Some(Dialog::Templates { sel: 0 }),
             Action::EditKeymap => self.dialog = Some(Dialog::Keymap { filter: String::new() }),
+            Action::CheckUpdates => {
+                self.upd.phase = updates::Phase::Idle;
+                self.check_updates(ctx, true);
+            }
             Action::Refactor => self.show_actions(ctx, Some("refactor")),
             Action::SplitEditor => self.toggle_split(),
             Action::RunTests => self.run_tests(ctx, String::new()),
@@ -4336,7 +4378,7 @@ impl SuosStorm {
             ));
             return;
         }
-        let shell = if typed { self.term.shell.clone() } else { "cmd".to_string() };
+        let shell = if typed { self.term.shell.clone() } else { terminal::SHELLS[0].0.to_string() };
         self.term.feed = terminal::Feed::default();
         match terminal::spawn_in(&shell, &cmd, &self.term.cwd, Self::repaint_fn(ctx)) {
             Ok(j) => self.term.job = Some(j),
@@ -5662,7 +5704,7 @@ impl SuosStorm {
                         );
                     });
                     ui.menu_button("Help", |ui| {
-                        self.menu_items(ui, &[Some(Action::Shortcuts), Some(Action::About)]);
+                        self.menu_items(ui, &[Some(Action::Shortcuts), Some(Action::CheckUpdates), Some(Action::About)]);
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -5730,6 +5772,7 @@ impl SuosStorm {
                         ui.spinner();
                         ui.label(RichText::new("Indexeren…").small().color(th().text_dim));
                     }
+                    self.update_badge(ui);
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         // Git-branch (helemaal rechts, zoals in PhpStorm)
                         if self.git.root.is_some() {
@@ -9785,6 +9828,14 @@ impl SuosStorm {
                             }
                         });
                         ui.end_row();
+                        ui.label("Updates");
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.persist.auto_update, "Elke dag automatisch controleren");
+                            if ui.button("Nu controleren").clicked() {
+                                self.pending.push(Action::CheckUpdates);
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Lettergrootte editor");
                         ui.add(egui::Slider::new(&mut self.persist.font_size, 8.0..=32.0).step_by(1.0));
                         ui.end_row();
@@ -10034,7 +10085,7 @@ impl SuosStorm {
                             ui.label(RichText::new("SuosStorm").size(22.0).strong().color(th().heading));
                         }
                     }
-                    ui.label(format!("Versie {}", env!("CARGO_PKG_VERSION")));
+                    ui.label(format!("Versie {}", VERSION));
                     ui.add_space(4.0);
                     ui.label("Een lichtgewicht, native code-IDE geschreven in Rust (egui).");
                     ui.label(RichText::new("Geïnspireerd op PhpStorm.").color(th().text_dim));
@@ -10346,6 +10397,7 @@ impl SuosStorm {
         self.handle_lsp(ctx);
         self.update_doc_highlight(ctx);
         self.poll_git(ctx);
+        self.poll_updates();
         self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
@@ -10390,6 +10442,7 @@ impl SuosStorm {
         self.palette_ui(ctx);
         self.dialogs_ui(ctx);
         self.compare_ui(ctx);
+        self.update_ui(ctx);
 
         if let Some(p) = self.pending_project.take() {
             if p.is_dir() {
@@ -10465,8 +10518,14 @@ impl Drop for SuosStorm {
 
 /// Naam van de app; ook de map waarin eframe en de lokale geschiedenis gegevens bewaren.
 const APP_NAME: &str = "SuosStorm";
+/// Versie van deze build: SUOS_VERSION uit de pipeline, anders VERSION + "-dev".
+pub const VERSION: &str = env!("SUOS_APP_VERSION");
 
 fn main() -> eframe::Result<()> {
+    if std::env::args().skip(1).any(|a| a == "--version" || a == "-v") {
+        println!("SuosStorm {VERSION}");
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SuosStorm")
