@@ -3,12 +3,14 @@
 #![allow(deprecated)]
 
 mod cdp;
+mod dap;
 mod cursors;
 mod db;
 mod dbui;
 mod deco;
 mod deploy;
 mod deployui;
+mod jsdebug;
 mod debug;
 mod edit;
 mod editorconfig;
@@ -27,6 +29,7 @@ mod media;
 mod multi;
 mod project;
 mod snippet;
+mod sourcemap;
 mod spell;
 mod spellui;
 mod structure;
@@ -163,6 +166,9 @@ struct Persist {
     debug_maps: Vec<debug::PathMap>,
     /// inspector-poort voor "Koppelen aan Node.js"
     debug_node_port: u16,
+    /// browserdebuggen: adres en webmap (relatief aan het project)
+    browser_url: String,
+    browser_web_root: String,
     /// code opmaken (via de taalserver) bij opslaan
     format_on_save: bool,
     /// licentiesleutel voor Intelephense Premium (o.a. hernoemen in PHP)
@@ -222,6 +228,8 @@ impl Default for Persist {
             debug_first_line: false,
             debug_maps: Vec::new(),
             debug_node_port: 9229,
+            browser_url: "http://localhost:5173".into(),
+            browser_web_root: String::new(),
             format_on_save: false,
             intelephense_key: String::new(),
             theme: "vice".into(),
@@ -304,6 +312,7 @@ enum Action {
     GitInit,
     DebugFile,
     DebugAttachNode,
+    DebugBrowser,
     DebugListen,
     DebugResume,
     DebugStepOver,
@@ -371,7 +380,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::Shortcuts, Action::About, Action::GotoDefinition, Action::QuickDoc,
     Action::NextProblem, Action::PrevProblem, Action::ToggleProblems, Action::RestartLsp,
     Action::ToggleGit, Action::GitCommit, Action::GitPush, Action::GitPull, Action::GitRefresh,
-    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
+    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugAttachNode, Action::DebugBrowser, Action::DebugListen,
     Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
     Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug, Action::RenameSymbol,
     Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
@@ -440,7 +449,8 @@ impl Action {
             Action::GitRefresh => "Git: status vernieuwen",
             Action::GitNewBranch => "Git: nieuwe branch…",
             Action::GitInit => "Git: repository aanmaken",
-            Action::DebugFile => "Huidig bestand debuggen (PHP / Node.js)",
+            Action::DebugFile => "Huidig bestand debuggen (PHP / Node.js / Python)",
+            Action::DebugBrowser => "JavaScript debuggen in de browser (Chrome/Edge)…",
             Action::DebugAttachNode => "Koppelen aan Node.js-proces (--inspect)",
             Action::DebugListen => "Luisteren naar PHP-debugverbindingen aan/uit",
             Action::DebugResume => "Debug: hervatten",
@@ -1222,6 +1232,8 @@ struct SuosStorm {
     db: dbui::DbState,
     /// paneel Deployment
     deploy: deployui::DeployState,
+    /// venster voor browserdebuggen open
+    browser_dlg: bool,
     /// laatste controle op wijzigingen van buitenaf
     disk_checked: Instant,
     window_focused: bool,
@@ -1818,6 +1830,7 @@ impl SuosStorm {
             speller: None,
             db: Default::default(),
             deploy: Default::default(),
+            browser_dlg: false,
             disk_checked: Instant::now(),
             window_focused: true,
             shift_down: false,
@@ -2583,6 +2596,7 @@ impl SuosStorm {
             }
             Action::DebugFile
             | Action::DebugAttachNode
+            | Action::DebugBrowser
             | Action::DebugListen
             | Action::DebugResume
             | Action::DebugStepOver
@@ -2637,6 +2651,7 @@ impl SuosStorm {
                     self.set_status(format!("Koppelen aan Node.js op poort {port}…"), false);
                 }
             }
+            Action::DebugBrowser => self.browser_dlg = true,
             Action::DebugListen => {
                 if self.dbg.listening() {
                     self.dbg.stop_listening();
@@ -2691,6 +2706,11 @@ impl SuosStorm {
             self.dbg.allow_remote = self.persist.debug_remote;
         }
         self.dbg.maps = self.persist.debug_maps.clone();
+        let web = self.persist.browser_web_root.trim().trim_matches(['/', '\\']);
+        self.dbg.js_roots = sourcemap::Roots {
+            project: self.root.clone(),
+            web: self.root.as_ref().map(|r| if web.is_empty() { r.clone() } else { r.join(web) }),
+        };
         self.dbg.stop_at_first_line = self.persist.debug_first_line;
         self.dbg.bp_opts = self.persist.bp_opts.iter().map(|(p, l, o)| ((debug::key(p), *l), o.clone())).collect();
         if self.dbg.watches != self.persist.watches {
@@ -2752,11 +2772,18 @@ impl SuosStorm {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         // TypeScript: Node 22.18+/23.6+ haalt de types zelf weg (regelnummers blijven gelijk)
         let is_node = matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "mts" | "cts");
+        if ext == "py" || ext == "pyw" {
+            if self.dbg.session() {
+                self.set_status("Er loopt al een debugsessie — stop die eerst (Ctrl+F2)", true);
+                return;
+            }
+            return self.debug_python(ctx, &path);
+        }
         if !is_node && !matches!(ext.as_str(), "php" | "phtml" | "inc") {
             let msg = if matches!(ext.as_str(), "ts" | "mts" | "cts" | "tsx") {
-                "TypeScript debuggen kan nog niet direct; debug de gecompileerde .js of koppel aan een Node-proces"
+                "TSX debuggen kan niet direct; debug de gecompileerde .js (met source map) of koppel aan een Node-proces"
             } else {
-                "Debuggen werkt voor PHP (Xdebug) en JavaScript (Node.js)"
+                "Debuggen werkt voor PHP (Xdebug), JavaScript/TypeScript (Node.js) en Python (debugpy)"
             };
             self.set_status(msg, true);
             return;
@@ -2895,7 +2922,7 @@ impl SuosStorm {
                     act = Some(Action::DebugStop);
                 }
                 ui.separator();
-                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP- (Xdebug) of JavaScript-bestand (Node.js) debuggen") {
+                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP- (Xdebug), JavaScript/TypeScript- (Node.js) of Python-bestand (debugpy) debuggen") {
                     act = Some(Action::DebugFile);
                 }
                 let listen_lbl = if self.dbg.listening() { "Stop met luisteren" } else { "Luisteren (PHP)" };
@@ -2906,7 +2933,22 @@ impl SuosStorm {
                 if b(ui, !self.dbg.session(), "Node koppelen", &tip) {
                     act = Some(Action::DebugAttachNode);
                 }
+                if b(ui, !self.dbg.session(), "Browser", "JavaScript in Chrome/Edge debuggen (ook TypeScript, Vue, … via source maps)") {
+                    act = Some(Action::DebugBrowser);
+                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if self.dbg.session() {
+                        let kind = if self.dbg.is_python() {
+                            "Python"
+                        } else if self.dbg.is_browser() {
+                            "Browser"
+                        } else if self.dbg.is_node() {
+                            "Node.js"
+                        } else {
+                            "PHP"
+                        };
+                        ui.label(RichText::new(kind).small().color(th().text_dim));
+                    }
                     let n = self.persist.breakpoints.len();
                     if n > 0 && ui.small_button(format!("Breakpoints ({n})…")).on_hover_text("Ctrl+Shift+F8 op een regel: voorwaarde instellen").clicked() {
                         act = Some(Action::ShowBreakpoints);
@@ -5786,6 +5828,7 @@ impl SuosStorm {
                                 Some(Action::DebugFile),
                                 Some(Action::DebugListen),
                                 Some(Action::DebugAttachNode),
+                                Some(Action::DebugBrowser),
                                 Some(Action::ToggleBreakpoint),
                                 Some(Action::EditBreakpoint),
                                 Some(Action::ShowBreakpoints),
@@ -10591,6 +10634,7 @@ impl SuosStorm {
         self.update_ui(ctx);
         self.db_windows_ui(ctx);
         self.deploy_windows_ui(ctx);
+        self.browser_debug_ui(ctx);
 
         if let Some(p) = self.pending_project.take() {
             if p.is_dir() {
@@ -11314,7 +11358,7 @@ mod tests {
         h.open("a.php", "<?php\nfunction f() {\n    return 1;\n}\n// TODO iets\n");
         h.open("b.js", "const a = [1, 2];\n");
         let skip = [
-            Action::Quit, Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
+            Action::Quit, Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugBrowser, Action::DebugListen,
             Action::RunTests, Action::GitInit, Action::GitPush, Action::GitPull,
         ];
         // waakhond: blijft een actie hangen (bijv. op een venster), dan stopt de test met de naam

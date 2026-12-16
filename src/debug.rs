@@ -241,7 +241,12 @@ impl Var {
                 }
             }
             "null" | "uninitialized" => "null".into(),
-            "bool" => if self.value == "1" { "true".into() } else { "false".into() },
+            // PHP: "1"/"0", JavaScript: "1"/"", Python: al "True"/"False"
+            "bool" => match self.value.as_str() {
+                "1" => "true".into(),
+                "" | "0" => "false".into(),
+                v => v.to_string(),
+            },
             _ => self.value.clone(),
         }
     }
@@ -432,8 +437,12 @@ pub struct Debugger {
     bp_ids: HashMap<(String, usize), String>,
     pub connected_once: bool,
     pub(crate) repaint: Repaint,
-    /// actieve Node.js-sessie (Chrome DevTools Protocol), zie `cdp.rs`
+    /// actieve Node.js- of browsersessie (Chrome DevTools Protocol), zie `cdp.rs`
     pub(crate) node: Option<crate::cdp::NodeConn>,
+    /// actieve Python-sessie (debugpy, Debug Adapter Protocol), zie `dap.rs`
+    pub(crate) py: Option<crate::dap::PyConn>,
+    /// waar JavaScript-bestanden lokaal staan (project en webmap)
+    pub js_roots: crate::sourcemap::Roots,
 }
 
 pub fn key(p: &Path) -> String {
@@ -474,6 +483,8 @@ impl Debugger {
             connected_once: false,
             repaint,
             node: None,
+            py: None,
+            js_roots: Default::default(),
         }
     }
 
@@ -482,7 +493,7 @@ impl Debugger {
     }
 
     pub fn session(&self) -> bool {
-        self.conn.is_some() || self.node.is_some()
+        self.conn.is_some() || self.node.is_some() || self.py.is_some()
     }
 
     pub fn paused(&self) -> bool {
@@ -556,6 +567,9 @@ impl Debugger {
     // ─────────── Bediening ───────────
 
     pub fn resume(&mut self) {
+        if self.py.is_some() {
+            return if self.paused() { self.py_step("continue") };
+        }
         if self.node.is_some() {
             return if self.paused() { self.node_cmd("Debugger.resume") };
         }
@@ -565,6 +579,9 @@ impl Debugger {
         }
     }
     pub fn step_over(&mut self) {
+        if self.py.is_some() {
+            return if self.paused() { self.py_step("next") };
+        }
         if self.node.is_some() {
             return if self.paused() { self.node_cmd("Debugger.stepOver") };
         }
@@ -574,6 +591,9 @@ impl Debugger {
         }
     }
     pub fn step_into(&mut self) {
+        if self.py.is_some() {
+            return if self.paused() { self.py_step("stepIn") };
+        }
         if self.node.is_some() {
             return if self.paused() { self.node_cmd("Debugger.stepInto") };
         }
@@ -583,6 +603,9 @@ impl Debugger {
         }
     }
     pub fn step_out(&mut self) {
+        if self.py.is_some() {
+            return if self.paused() { self.py_step("stepOut") };
+        }
         if self.node.is_some() {
             return if self.paused() { self.node_cmd("Debugger.stepOut") };
         }
@@ -593,6 +616,9 @@ impl Debugger {
     }
     /// Script afbreken.
     pub fn stop(&mut self) {
+        if self.py.is_some() {
+            return self.py_stop();
+        }
         if self.node.is_some() {
             // verbinding sluiten; het Node-proces zelf wordt door de terminal gestopt
             self.node_end();
@@ -612,6 +638,10 @@ impl Debugger {
         if self.paused() && level < self.stack.len() {
             self.frame = level;
             self.vars.clear();
+            if self.py.is_some() {
+                self.py_load_scopes(level);
+                return self.refresh_watches();
+            }
             if self.node.is_some() {
                 return self.node_load_scopes(level);
             }
@@ -639,7 +669,9 @@ impl Debugger {
             if w.trim().is_empty() {
                 continue;
             }
-            if self.node.is_some() {
+            if self.py.is_some() {
+                self.py_eval(&w, "watch");
+            } else if self.node.is_some() {
                 self.node_watch(&w);
             } else {
                 let args = format!("-- {}", b64_encode(w.as_bytes()));
@@ -651,6 +683,9 @@ impl Debugger {
     /// Kinderen van een array/object ophalen.
     pub fn expand(&mut self, fullname: &str) {
         if self.paused() {
+            if self.py.is_some() {
+                return self.py_expand(fullname);
+            }
             if self.node.is_some() {
                 return self.node_expand(fullname);
             }
@@ -661,6 +696,9 @@ impl Debugger {
 
     pub fn eval(&mut self, expr: &str) {
         if self.paused() && !expr.trim().is_empty() {
+            if self.py.is_some() {
+                return self.py_eval(expr, "repl");
+            }
             if self.node.is_some() {
                 return self.node_eval(expr, false);
             }
@@ -673,6 +711,9 @@ impl Debugger {
     pub fn hover_eval(&mut self, name: &str) {
         if self.paused() && self.hover.as_ref().map(|h| h.0 != name).unwrap_or(true) {
             self.hover = Some((name.to_string(), None));
+            if self.py.is_some() {
+                return self.py_eval(name, "hover");
+            }
             if self.node.is_some() {
                 return self.node_eval(name, true);
             }
@@ -682,6 +723,9 @@ impl Debugger {
     }
 
     pub fn set_breakpoint(&mut self, path: &Path, line: usize) {
+        if self.py.is_some() {
+            return self.py_set_breakpoint(path, line);
+        }
         if self.node.is_some() {
             return self.node_set_breakpoint(path, line);
         }
@@ -694,6 +738,9 @@ impl Debugger {
     }
 
     pub fn remove_breakpoint(&mut self, path: &Path, line: usize) {
+        if self.py.is_some() {
+            return self.py_remove_breakpoint(path, line);
+        }
         if self.node.is_some() {
             return self.node_remove_breakpoint(path, line);
         }
@@ -719,6 +766,7 @@ impl Debugger {
     pub fn poll(&mut self, breakpoints: &[(PathBuf, usize)]) -> Vec<Event> {
         let mut out = Vec::new();
         self.node_poll(breakpoints, &mut out);
+        self.py_poll(breakpoints, &mut out);
         while let Ok(m) = self.rx.try_recv() {
             match m {
                 Incoming::ListenError(e) => {

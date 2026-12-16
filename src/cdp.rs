@@ -18,7 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::debug::{replace_children, BpOpts, Debugger, Event, Frame, State, Var};
-use crate::lsp::uri_to_path;
+use crate::sourcemap::{self, SourceMap};
 use crate::terminal::Repaint;
 
 pub enum NodeIn {
@@ -37,6 +37,17 @@ enum Req {
     Other,
 }
 
+/// Een geladen source map van een script.
+pub struct Loaded {
+    /// URL van het gegenereerde script
+    pub url: String,
+    pub map: SourceMap,
+    /// lokale paden van `map.sources`
+    pub sources: Vec<PathBuf>,
+}
+
+type MapMsg = (String, String, Result<SourceMap, String>, String);
+
 pub struct NodeConn {
     out: Sender<String>,
     inc: Receiver<NodeIn>,
@@ -49,10 +60,21 @@ pub struct NodeConn {
     frames: Vec<(String, Vec<(String, String)>, Option<Value>)>,
     /// variabelen per scope-volgorde, tot alle scopes binnen zijn
     scope_parts: Vec<Option<Vec<Var>>>,
-    bp_ids: HashMap<(String, usize), String>,
+    bp_ids: HashMap<(String, usize), Vec<String>>,
     pub connected: bool,
     first_pause: bool,
     gen: u64,
+    /// browser (Chrome/Edge) in plaats van Node
+    pub browser: bool,
+    /// scriptId → source map
+    maps: HashMap<String, Arc<Loaded>>,
+    loading: std::collections::HashSet<String>,
+    map_tx: Sender<MapMsg>,
+    map_rx: Receiver<MapMsg>,
+    /// gepauzeerd vóór een script met source map: wachten tot de map er is
+    wait_resume: Option<(String, Instant)>,
+    /// breakpoints van de laatste `poll` (voor maps die later binnenkomen)
+    bps: Vec<(PathBuf, usize)>,
 }
 
 impl Drop for NodeConn {
@@ -94,7 +116,62 @@ fn http_get(port: u16, path: &str) -> Option<String> {
 fn ws_url(port: u16) -> Option<String> {
     let body = http_get(port, "/json/list")?;
     let v: Value = serde_json::from_str(body.trim()).ok()?;
-    v.as_array()?.iter().find_map(|t| t.get("webSocketDebuggerUrl")?.as_str().map(String::from))
+    let list = v.as_array()?;
+    let url = |t: &Value| t.get("webSocketDebuggerUrl")?.as_str().map(String::from);
+    // browser: het tabblad (page), niet een service worker of extensie
+    list.iter()
+        .filter(|t| matches!(t.get("type").and_then(|x| x.as_str()), Some("page") | Some("node")))
+        .find_map(url)
+        .or_else(|| list.iter().find_map(url))
+}
+
+/// Chrome, Edge of Chromium op dit systeem.
+pub fn find_browser() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut c = Vec::new();
+        for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(var) {
+                let b = PathBuf::from(base);
+                c.push(b.join("Google\\Chrome\\Application\\chrome.exe"));
+                c.push(b.join("Microsoft\\Edge\\Application\\msedge.exe"));
+                c.push(b.join("Chromium\\Application\\chrome.exe"));
+                c.push(b.join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"));
+            }
+        }
+        c.into_iter().find(|p| p.is_file())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"]
+            .iter()
+            .find_map(|n| crate::lsp::find_program(n))
+    }
+}
+
+/// Start de browser met een eigen profiel en de debugpoort open.
+pub fn launch_browser(exe: &Path, port: u16, url: &str) -> Result<std::process::Child, String> {
+    let profile = std::env::temp_dir().join("suosstorm-browser");
+    let _ = std::fs::create_dir_all(&profile);
+    std::process::Command::new(exe)
+        .arg(format!("--remote-debugging-port={port}"))
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("{}: {e}", exe.display()))
 }
 
 /// Verbindingsthread: zoekt de inspector (met herhaalpogingen), verbindt via
@@ -322,12 +399,17 @@ pub fn url_regex(path: &Path) -> String {
     }
 }
 
-fn path_from_url(url: &str) -> PathBuf {
-    if url.starts_with("file://") {
-        uri_to_path(url).unwrap_or_else(|| PathBuf::from(url))
-    } else {
-        PathBuf::from(url)
-    }
+/// Laadt een source map op een eigen draad.
+fn load_map(tx: Sender<MapMsg>, rp: Repaint, script_id: String, script_url: String, map_url: String) {
+    thread::spawn(move || {
+        let (base, res) = match sourcemap::map_ref(&script_url, &map_url) {
+            Some(sourcemap::MapRef::Inline(t)) => (script_url.clone(), SourceMap::parse(&t)),
+            Some(sourcemap::MapRef::Url(u)) => (u.clone(), sourcemap::fetch(&u).and_then(|t| SourceMap::parse(&t))),
+            None => (script_url.clone(), Err("geen source map".into())),
+        };
+        let _ = tx.send((script_id, script_url, res, base));
+        rp();
+    });
 }
 
 // ───────────────────────────── Debugger-integratie ─────────────────────────────
@@ -354,6 +436,7 @@ impl Debugger {
         }
         let (out_tx, out_rx) = channel();
         let (tx, rx) = channel();
+        let (map_tx, map_rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
         let rp = self.repaint.clone();
@@ -371,11 +454,32 @@ impl Debugger {
             connected: false,
             first_pause: true,
             gen: 0,
+            browser: false,
+            maps: HashMap::new(),
+            loading: Default::default(),
+            map_tx,
+            map_rx,
+            wait_resume: None,
+            bps: Vec::new(),
         });
         self.output.clear();
         self.evals.clear();
         self.state = State::Running;
     }
+
+    /// Verbindt met een browser (Chrome/Edge) met `--remote-debugging-port`.
+    pub fn attach_browser(&mut self, port: u16, wait: Duration) {
+        self.attach_node(port, wait);
+        if let Some(n) = &mut self.node {
+            n.browser = true;
+            n.first_pause = false;
+        }
+    }
+
+    pub fn is_browser(&self) -> bool {
+        self.node.as_ref().map(|n| n.browser).unwrap_or(false)
+    }
+
 
     pub(crate) fn node_cmd(&mut self, method: &str) {
         if let Some(n) = &mut self.node {
@@ -393,14 +497,40 @@ impl Debugger {
     }
 
     pub(crate) fn node_set_breakpoint(&mut self, path: &Path, line: usize) {
+        let web_re = self.js_roots.http_regex(path);
         let Some(n) = &mut self.node else { return };
         if !n.connected {
             return; // wordt bij verbinden alsnog gezet
         }
         let k = key(path);
         let o = self.bp_opts.get(&(k.clone(), line)).cloned().unwrap_or_default();
-        let mut params = json!({"lineNumber": line.saturating_sub(1), "urlRegex": url_regex(path), "columnNumber": 0});
         let cond = node_condition(&o, &format!("{k}:{line}:{}", n.next_id));
+        // via source maps: op de gegenereerde plek(ken)
+        let mut mapped = false;
+        let maps: Vec<Arc<Loaded>> = n.maps.values().cloned().collect();
+        for m in maps {
+            for (si, src) in m.sources.iter().enumerate() {
+                if key(src) != k {
+                    continue;
+                }
+                mapped = true;
+                for (gl, gc) in m.map.generated(si, line.saturating_sub(1)) {
+                    let mut params = json!({"lineNumber": gl, "columnNumber": gc, "url": m.url});
+                    if !cond.is_empty() {
+                        params["condition"] = json!(cond);
+                    }
+                    n.send("Debugger.setBreakpointByUrl", params, Req::BpSet { key: k.clone(), line });
+                }
+            }
+        }
+        if mapped {
+            return;
+        }
+        let mut re = url_regex(path);
+        if let Some(w) = web_re {
+            re = format!("{re}|{w}");
+        }
+        let mut params = json!({"lineNumber": line.saturating_sub(1), "urlRegex": re, "columnNumber": 0});
         if !cond.is_empty() {
             params["condition"] = json!(cond);
         }
@@ -409,8 +539,38 @@ impl Debugger {
 
     pub(crate) fn node_remove_breakpoint(&mut self, path: &Path, line: usize) {
         let Some(n) = &mut self.node else { return };
-        if let Some(id) = n.bp_ids.remove(&(key(path), line)) {
+        for id in n.bp_ids.remove(&(key(path), line)).unwrap_or_default() {
             n.send("Debugger.removeBreakpoint", json!({"breakpointId": id}), Req::Other);
+        }
+    }
+
+    /// Een source map is binnen: breakpoints in de originele bestanden zetten en zo nodig
+    /// het wachtende script laten doorlopen.
+    fn node_map_loaded(&mut self, msg: MapMsg, out: &mut Vec<Event>) {
+        let (sid, url, res, base) = msg;
+        let roots = self.js_roots.clone();
+        let Some(n) = &mut self.node else { return };
+        n.loading.remove(&sid);
+        match res {
+            Ok(map) => {
+                let sources = map.sources.iter().map(|s| roots.to_local(&sourcemap::join_url(&base, s))).collect();
+                n.maps.insert(sid.clone(), Arc::new(Loaded { url, map, sources }));
+                let bps = n.bps.clone();
+                // alleen de breakpoints van bestanden in deze map (opnieuw) zetten
+                let srcs: Vec<String> = n.maps[&sid].sources.iter().map(|p| key(p)).collect();
+                for (p, l) in bps {
+                    if srcs.contains(&key(&p)) {
+                        self.node_remove_breakpoint(&p, l);
+                        self.node_set_breakpoint(&p, l);
+                    }
+                }
+            }
+            Err(e) => out.push(Event::Notice(format!("Source map van {url}: {e}"), false)),
+        }
+        let Some(n) = &mut self.node else { return };
+        if n.wait_resume.as_ref().map(|w| w.0 == sid).unwrap_or(false) {
+            n.wait_resume = None;
+            n.send("Debugger.resume", json!({}), Req::Other);
         }
     }
 
@@ -484,6 +644,19 @@ impl Debugger {
 
     /// Verwerkt berichten van Node.
     pub(crate) fn node_poll(&mut self, breakpoints: &[(PathBuf, usize)], out: &mut Vec<Event>) {
+        if let Some(n) = &mut self.node {
+            if n.bps.as_slice() != breakpoints {
+                n.bps = breakpoints.to_vec();
+            }
+            // niet eindeloos wachten op een source map
+            if n.wait_resume.as_ref().map(|w| w.1.elapsed() > Duration::from_secs(4)).unwrap_or(false) {
+                n.wait_resume = None;
+                n.send("Debugger.resume", json!({}), Req::Other);
+            }
+        }
+        while let Some(m) = self.node.as_ref().and_then(|n| n.map_rx.try_recv().ok()) {
+            self.node_map_loaded(m, out);
+        }
         loop {
             let Some(n) = &mut self.node else { return };
             let m = match n.inc.try_recv() {
@@ -498,6 +671,13 @@ impl Debugger {
                     n.send("Runtime.enable", json!({}), Req::Other);
                     n.send("Debugger.enable", json!({}), Req::Other);
                     n.send("Debugger.setBlackboxPatterns", json!({"patterns": ["^node:internal"]}), Req::Other);
+                    // pauzeren vóór scripts met een source map, zodat breakpoints in .ts e.d. op tijd staan
+                    n.send(
+                        "Debugger.setInstrumentationBreakpoint",
+                        json!({"instrumentation": "beforeScriptWithSourceMapExecution"}),
+                        Req::Other,
+                    );
+                    let what = if n.browser { "Browser" } else { "Node" };
                     for (p, l) in breakpoints {
                         let (p, l) = (p.clone(), *l);
                         self.node_set_breakpoint(&p, l);
@@ -505,7 +685,7 @@ impl Debugger {
                     if let Some(n) = &mut self.node {
                         n.send("Runtime.runIfWaitingForDebugger", json!({}), Req::Other);
                     }
-                    out.push(Event::Notice("Node-debugger verbonden".into(), false));
+                    out.push(Event::Notice(format!("{what}-debugger verbonden"), false));
                 }
                 NodeIn::Closed(reason) => {
                     let was = n.connected;
@@ -587,7 +767,7 @@ impl Debugger {
                 }
                 Req::BpSet { key, line } => match (res.get("breakpointId").and_then(|b| b.as_str()), err) {
                     (Some(id), _) => {
-                        n.bp_ids.insert((key, line), id.to_string());
+                        n.bp_ids.entry((key, line)).or_default().push(id.to_string());
                     }
                     (None, Some(e)) => out.push(Event::Notice(format!("Breakpoint op regel {line}: {e}"), true)),
                     _ => {}
@@ -606,12 +786,26 @@ impl Debugger {
             "Debugger.scriptParsed" => {
                 if let (Some(id), Some(url)) = (p.get("scriptId").and_then(|x| x.as_str()), p.get("url").and_then(|x| x.as_str())) {
                     n.scripts.insert(id.to_string(), url.to_string());
+                    let map = p.get("sourceMapURL").and_then(|x| x.as_str()).unwrap_or("");
+                    if !map.is_empty() && !url.starts_with("node:") && !url.contains("/node_modules/") && n.loading.insert(id.to_string()) {
+                        load_map(n.map_tx.clone(), self.repaint.clone(), id.to_string(), url.to_string(), map.to_string());
+                    }
                 }
             }
             "Debugger.paused" => {
                 let frames = p.get("callFrames").and_then(|f| f.as_array()).cloned().unwrap_or_default();
                 let hit = p.get("hitBreakpoints").and_then(|h| h.as_array()).map(|a| !a.is_empty()).unwrap_or(false);
                 let reason = p.get("reason").and_then(|r| r.as_str()).unwrap_or("");
+                if reason == "instrumentation" {
+                    // vóór een script met source map: wachten tot die geladen is
+                    let sid = p.pointer("/data/scriptId").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                    if n.loading.contains(&sid) {
+                        n.wait_resume = Some((sid, Instant::now()));
+                    } else {
+                        n.send("Debugger.resume", json!({}), Req::Other);
+                    }
+                    return;
+                }
                 let first = std::mem::replace(&mut n.first_pause, false);
                 // --inspect-brk stopt altijd op de eerste regel; alleen blijven staan als dat gevraagd is
                 if first && !hit && (reason == "Break on start" || reason == "other") && !self.stop_at_first_line {
@@ -621,6 +815,7 @@ impl Debugger {
                 n.gen += 1;
                 n.frames.clear();
                 let mut stack = Vec::new();
+                let maps = n.maps.clone();
                 for (i, f) in frames.iter().enumerate() {
                     let sid = f.pointer("/location/scriptId").and_then(|x| x.as_str()).unwrap_or("");
                     let url = f
@@ -630,9 +825,15 @@ impl Debugger {
                         .map(String::from)
                         .or_else(|| n.scripts.get(sid).cloned())
                         .unwrap_or_default();
-                    let line = f.pointer("/location/lineNumber").and_then(|x| x.as_u64()).unwrap_or(0) as usize + 1;
+                    let gl = f.pointer("/location/lineNumber").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                    let gc = f.pointer("/location/columnNumber").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
                     let func = f.get("functionName").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("(anoniem)");
-                    stack.push(Frame { level: i, file: path_from_url(&url), line, func: func.to_string() });
+                    // via de source map naar het originele bestand
+                    let (file, line) = match maps.get(sid).and_then(|m| m.map.original(gl, gc).and_then(|(s, l, _)| Some((m.sources.get(s)?.clone(), l + 1)))) {
+                        Some(x) => x,
+                        None => (self.js_roots.to_local(&url), gl + 1),
+                    };
+                    stack.push(Frame { level: i, file, line, func: func.to_string() });
                     let scopes = f
                         .get("scopeChain")
                         .and_then(|s| s.as_array())
@@ -679,7 +880,14 @@ impl Debugger {
                 self.output.push(format!("{d}\n"));
             }
             // Script klaar: Node wacht dan op het loskoppelen van de debugger.
+            // (In de browser gebeurt dit bij elke paginawissel; dan blijft de sessie staan.)
             "Runtime.executionContextDestroyed" => {
+                if n.browser {
+                    if self.paused() {
+                        self.state = State::Running;
+                    }
+                    return;
+                }
                 self.node_end();
                 out.push(Event::Ended);
             }
@@ -807,6 +1015,107 @@ mod tests {
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(ended, "Node is na de sessie niet gestopt");
+    }
+
+    /// Source map (zoals tsc die maakt): breakpoint in het originele .ts-bestand,
+    /// pauze wordt in het .ts-bestand getoond. Echte Node.js.
+    #[test]
+    #[ignore]
+    fn real_node_source_map() {
+        let node = crate::lsp::find_program("node").expect("node niet gevonden");
+        let dir = std::env::temp_dir().join(format!("suos_node_map_{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("dist")).unwrap();
+        let ts = dir.join("src").join("app.ts");
+        std::fs::write(&ts, "function groet(naam: string): string {\n  const tekst: string = \"Hallo \" + naam;\n  return tekst;\n}\nconsole.log(groet(\"wereld\"));\n").unwrap();
+        let js = dir.join("dist").join("app.js");
+        std::fs::write(&js, "\"use strict\";\nfunction groet(naam) {\n    const tekst = \"Hallo \" + naam;\n    return tekst;\n}\nconsole.log(groet(\"wereld\"));\n//# sourceMappingURL=app.js.map\n").unwrap();
+        std::fs::write(dir.join("dist").join("app.js.map"), r#"{"version":3,"file":"app.js","sourceRoot":"","sources":["../src/app.ts"],"names":[],"mappings":";AAAA,SAAS,KAAK,CAAC,IAAY;IACzB,MAAM,KAAK,GAAW,QAAQ,GAAG,IAAI,CAAC;IACtC,OAAO,KAAK,CAAC;AACf,CAAC;AACD,OAAO,CAAC,GAAG,CAAC,KAAK,CAAC,QAAQ,CAAC,CAAC,CAAC"}"#).unwrap();
+        let port = free_port();
+        let mut child = std::process::Command::new(&node)
+            .arg(format!("--inspect-brk=127.0.0.1:{port}"))
+            .arg(&js)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut d = Debugger::new(Arc::new(|| {}));
+        d.js_roots.project = Some(dir.clone());
+        d.attach_node(port, Duration::from_secs(10));
+        let bps = vec![(ts.clone(), 3usize)]; // "return tekst;" in app.ts
+        let t = Instant::now();
+        while !d.paused() && t.elapsed() < Duration::from_secs(15) {
+            for e in d.poll(&bps) {
+                if let Event::Notice(m, _) = e {
+                    println!("melding: {m}");
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        let state = d.state.clone();
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&dir);
+        match state {
+            State::Break(p, l) => {
+                assert_eq!(key(&p), key(&ts), "pauze moet in het .ts-bestand zijn");
+                assert_eq!(l, 3);
+            }
+            s => panic!("geen pauze: {s:?}"),
+        }
+    }
+
+    /// Browserdebuggen met een echte (headless) Chrome/Edge en een lokale pagina.
+    #[test]
+    #[ignore]
+    fn real_browser() {
+        let Some(exe) = find_browser() else {
+            println!("geen browser gevonden; overgeslagen");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("suos_browser_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), "<!doctype html><script src=\"app.js\"></script>").unwrap();
+        let js = dir.join("app.js");
+        std::fs::write(&js, "let teller = 0;\nfunction tik() {\n  teller += 1;\n  document.title = 'tik ' + teller;\n}\nsetInterval(tik, 50);\n").unwrap();
+        let port = free_port();
+        let profile = dir.join("profiel");
+        let url = crate::lsp::path_to_uri(&dir.join("index.html"));
+        let mut child = std::process::Command::new(&exe)
+            .arg("--headless=new")
+            .arg(format!("--remote-debugging-port={port}"))
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .args(["--no-first-run", "--no-default-browser-check", "--disable-gpu"])
+            .arg(&url)
+            .spawn()
+            .unwrap();
+        let mut d = Debugger::new(Arc::new(|| {}));
+        d.attach_browser(port, Duration::from_secs(20));
+        let bps = vec![(js.clone(), 4usize)];
+        let t = Instant::now();
+        while !(d.paused() && d.vars.iter().any(|v| v.name == "teller" || !d.vars.is_empty())) && t.elapsed() < Duration::from_secs(25) {
+            for e in d.poll(&bps) {
+                if let Event::Notice(m, _) = e {
+                    println!("melding: {m}");
+                }
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        let state = d.state.clone();
+        let browser = d.is_browser();
+        let func = d.stack.first().map(|f| f.func.clone());
+        d.stop();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(browser);
+        match state {
+            State::Break(p, l) => {
+                assert_eq!(key(&p), key(&js));
+                assert_eq!(l, 4);
+                assert_eq!(func.as_deref(), Some("tik"));
+            }
+            s => panic!("geen pauze: {s:?}"),
+        }
     }
 
     /// Voorwaardelijk breakpoint met minimum aantal en een watch, met echte Node.js.
