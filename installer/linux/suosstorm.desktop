@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=SuosStorm
+GenericName=Code-IDE
+Comment=Lichtgewicht, native code-IDE
+Exec=suosstorm %F
+Icon=suosstorm
+Terminal=false
+Categories=Development;IDE;TextEditor;
+Keywords=editor;ide;php;code;
+MimeType=text/plain;inode/directory;
+StartupWMClass=suosstorm

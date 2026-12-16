@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-SuosStorm is a lightweight native code IDE for Windows (inspired by PhpStorm), written in Rust on `eframe`/`egui` 0.29.1 (pinned with `=`, since egui APIs change between minor versions). It ships as a single `.exe`. The README, UI strings, comments and test messages are all in **Dutch**; keep new user-facing text and comments in Dutch.
+SuosStorm is a lightweight native code IDE (inspired by PhpStorm) for Windows, macOS and Linux (Ubuntu/Mint), written in Rust on `eframe`/`egui` 0.29.1 (pinned with `=`, since egui APIs change between minor versions). It ships as a single executable. Windows is the main platform; keep platform-specific code behind `cfg` (and check other targets with `cargo check --target aarch64-apple-darwin --tests` / `x86_64-unknown-linux-gnu`). The README, UI strings, comments and test messages are all in **Dutch**; keep new user-facing text and comments in Dutch.
 
 ## Commands
 
@@ -22,7 +22,8 @@ cargo test -- --ignored                  :: integration tests that spawn real gi
 - Release builds use `windows_subsystem = "windows"`, so they have no console and `println!` output is not visible. Use a debug build when you need stdout.
 - Tests for UI flows that need real input (`multiple_cursors`, `templates_and_emmet`, `custom_shortcuts`, `image_opens_in_viewer`, `markdown_and_svg_preview`) live in `main.rs` and use the `Harness`.
 - **Branding:** `build.rs` (build dependency `image`) resizes `assets/SuosStorm_icon.png` and `assets/SuosStorm_full.png` into `OUT_DIR`: a multi-size `suosstorm.ico` (embedded in the .exe via `winresource` on Windows; sizes ≤ 40 px use a rounded face crop, `FACE`, because the full logo is unreadable that small), `icon_small.png` (the face crop: window, taskbar and menu bar icon) and `logo.png` (welcome screen, About). `main.rs` embeds them with `include_bytes!(concat!(env!("OUT_DIR"), …))` and decodes them with the `png` crate (`decode_png`, `Brand`). To change the branding, replace the two source images.
-- CI (`.github/workflows/build-windows.yml`) runs on `windows-latest` and uploads `suosstorm.exe` as an artifact.
+- **CI and releases** (`.github/workflows/build.yml`, modelled on the SecureSpeak repo): jobs `version` (from the `VERSION` file, `-dev.<run>` unless the ref is a `v*` tag), `linux` (ubuntu-22.04 for glibc 2.35, tests, `installer/linux/build-linux.sh` → amd64/arm64 binaries and `.deb`s), `windows` (tests, exe, Inno Setup `installer/suosstorm.iss` → setup + portable, install/uninstall smoke test), `macos` (tests, `installer/macos/build-app.sh` → universal `.app`, `.dmg`, update `.zip`) and `release` (SHA256SUMS, Ed25519 signature with the `UPDATE_SIGNING_KEY` secret, GitHub release on tags). The build passes the version as `SUOS_VERSION`/`SUOS_VERSION_NUM`; `build.rs` turns it into `SUOS_APP_VERSION` (`main.rs` `VERSION`) and the Windows version resource. Release asset names are fixed: `update.rs` (`asset_name`) depends on them. Never change the Inno Setup `AppId`. Windows-path tests are `#[cfg(windows)]`.
+- **Updates** (`update.rs` logic, `updates.rs` UI): `Updater::new` detects how the running copy was installed (`Kind`: setup = `unins000.exe` next to the exe, portable, `.deb` = `/usr/bin/suosstorm`, Linux binary, macOS `.app`). Network via the `curl` CLI (no TLS crate), unpacking via `tar`/`ditto`. Checks `SHA256SUMS` (+ GitHub's digest) and, when `installer/signing-keys.pem` holds keys, `SHA256SUMS.sig`. `Pending::finish` starts the setup (`/UPDATE=1`, which restarts SuosStorm with `--na-update`) or the new binary right before SuosStorm closes. Dev builds (`-dev`) are never updated. Not started in the test harness (`headless`).
 
 ## Architecture
 

@@ -1,0 +1,274 @@
+name: Build
+
+# Bij elke push/PR: tests en alle builds (te downloaden als artefacten van de run).
+# Een versietag zoals v1.0.1 (gepusht met git, of aangemaakt op GitHub via
+# "Draft a new release") zet daarnaast alle downloads bij die release.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  release:
+    types: [published]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      numeric: ${{ steps.v.outputs.numeric }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: v
+        run: |
+          base=$(tr -d ' \n\r' < VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${base}-dev.${GITHUB_RUN_NUMBER}"
+          fi
+          core="${version%%[-+]*}"
+          numeric="${core}.${GITHUB_RUN_NUMBER}"
+          [[ "$GITHUB_REF" == refs/tags/v* ]] && numeric="${core}.0"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "numeric=$numeric" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Versie::$version ($numeric)"
+
+  linux:
+    needs: version
+    # 22.04 (glibc 2.35): draait ook op Linux Mint 21 en Ubuntu 22.04 en nieuwer
+    runs-on: ubuntu-22.04
+    env:
+      SUOS_VERSION: ${{ needs.version.outputs.version }}
+      SUOS_VERSION_NUM: ${{ needs.version.outputs.numeric }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Hulpmiddelen voor arm64
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu
+      - name: Tests
+        run: cargo test --release --locked
+      - name: Programma en .deb-pakketten bouwen
+        run: installer/linux/build-linux.sh
+      - name: Rooktest (.deb installeren, versie, verwijderen)
+        run: |
+          dist/linux/suosstorm --version | tee v.txt
+          grep -q "$SUOS_VERSION" v.txt
+          sudo apt-get install -y -q ./dist/linux/suosstorm_${SUOS_VERSION}_amd64.deb
+          /usr/bin/suosstorm --version
+          test -f /usr/share/applications/suosstorm.desktop
+          desktop-file-validate /usr/share/applications/suosstorm.desktop || true
+          sudo dpkg -r suosstorm
+          test ! -e /usr/bin/suosstorm
+          dpkg-deb --info dist/linux/suosstorm_${SUOS_VERSION}_arm64.deb | grep -q 'Architecture: arm64'
+          file dist/linux/suosstorm-arm64 | grep -q aarch64
+          echo "::notice title=Linux::$(file -b dist/linux/suosstorm | cut -d, -f1-2) — .deb installeert, start en verwijdert"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: linux
+          path: dist/linux/*
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      SUOS_VERSION: ${{ needs.version.outputs.version }}
+      SUOS_VERSION_NUM: ${{ needs.version.outputs.numeric }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --release --locked
+      - name: SuosStorm.exe bouwen
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "build mislukt" }
+          New-Item -ItemType Directory -Force dist\windows | Out-Null
+          Copy-Item target\release\suosstorm.exe dist\windows\SuosStorm.exe
+
+      - name: Ingesloten icoon en versie-info controleren
+        run: |
+          $vi = (Get-Item dist\windows\SuosStorm.exe).VersionInfo
+          if (-not $vi.ProductName) { throw "geen versie-info ingesloten" }
+          Add-Type -AssemblyName System.Drawing
+          $ico = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path dist\windows\SuosStorm.exe))
+          $v = (& dist\windows\SuosStorm.exe --version | Out-String).Trim()
+          if ($v -notmatch [regex]::Escape($env:SUOS_VERSION)) { throw "--version gaf '$v'" }
+          Write-Host "::notice title=SuosStorm.exe::$($vi.ProductName) $($vi.FileVersion), icoon $($ico.Width)x$($ico.Height), $v"
+
+      - name: Inno Setup installeren
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          choco upgrade innosetup -y --no-progress | Out-Null
+          if (-not (Test-Path $iscc)) { throw "Inno Setup niet gevonden" }
+
+      - name: Installatieprogramma bouwen
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$env:SUOS_VERSION" "/DAppVersionNum=$env:SUOS_VERSION_NUM" installer\suosstorm.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC mislukt" }
+          Get-ChildItem dist\installer | Out-Host
+
+      - name: Rooktest installatie (installeren, versie, opnieuw installeren, verwijderen)
+        timeout-minutes: 10
+        run: |
+          $setup = (Get-ChildItem dist\installer\SuosStorm-Setup-*.exe | Select-Object -First 1).FullName
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/CURRENTUSER','/NORESTART','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log; throw "setup gaf code $($p.ExitCode)" }
+
+          $dir = "$env:LOCALAPPDATA\Programs\SuosStorm"
+          $exe = "$dir\SuosStorm.exe"
+          if (-not (Test-Path $exe)) { Get-Content install.log; throw "SuosStorm.exe niet geïnstalleerd" }
+          if (-not (Test-Path "$dir\unins000.exe")) { throw "geen verwijderprogramma (de updater herkent de installatie daaraan)" }
+          $lnk = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\SuosStorm.lnk"
+          if (-not (Test-Path $lnk)) { throw "snelkoppeling in het Startmenu ontbreekt" }
+          if (-not (Test-Path 'HKCU:\Software\Classes\Directory\shell\SuosStorm\command')) { throw "'Openen met SuosStorm' ontbreekt" }
+          $un = Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall | Where-Object { $_.PSChildName -like '*40648508*' }
+          if (-not $un) { throw "geen regel in Apps en onderdelen" }
+          Write-Host "Geïnstalleerde versie: $((Get-ItemProperty $un.PSPath).DisplayVersion)"
+          $v = (& $exe --version | Out-String).Trim()
+          if ($v -notmatch [regex]::Escape($env:SUOS_VERSION)) { throw "geïnstalleerde --version gaf '$v'" }
+
+          # opnieuw installeren over de bestaande installatie (zoals een update)
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "herinstallatie gaf code $($p.ExitCode)" }
+          Start-Sleep 2
+          if (Get-Process SuosStorm -ErrorAction SilentlyContinue) { throw "een stille installatie startte SuosStorm" }
+
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path $exe) { throw "verwijderen liet SuosStorm.exe staan" }
+          if (Test-Path $lnk) { throw "verwijderen liet de snelkoppeling staan" }
+          if (Test-Path 'HKCU:\Software\Classes\Directory\shell\SuosStorm') { throw "verwijderen liet het Verkenner-menu staan" }
+          Write-Host "::notice title=Installatietest::installeren, versie, herinstalleren en verwijderen geslaagd"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows
+          path: |
+            dist/installer/SuosStorm-Setup-*.exe
+            dist/windows/SuosStorm.exe
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    env:
+      SUOS_VERSION: ${{ needs.version.outputs.version }}
+      SUOS_VERSION_NUM: ${{ needs.version.outputs.numeric }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --release --locked
+      - name: SuosStorm.app, .dmg en update-.zip bouwen
+        run: installer/macos/build-app.sh
+      - name: Rooktest
+        run: |
+          app=dist/macos/SuosStorm.app/Contents/MacOS/SuosStorm
+          "$app" --version | tee v.txt
+          grep -q "$SUOS_VERSION" v.txt
+          mnt=$(hdiutil attach -nobrowse -readonly dist/macos/SuosStorm-*-macos.dmg | grep -Eo '/Volumes/.*$')
+          test -x "$mnt/SuosStorm.app/Contents/MacOS/SuosStorm"
+          test -L "$mnt/Applications"
+          hdiutil detach "$mnt" >/dev/null
+          unzip -l dist/macos/SuosStorm-*-macos.zip | grep -q 'SuosStorm.app/Contents/MacOS/SuosStorm'
+          echo "::notice title=macOS-app::$(lipo -archs "$app") — start, dmg en zip in orde"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos
+          path: |
+            dist/macos/SuosStorm-*-macos.zip
+            dist/macos/SuosStorm-*-macos.dmg
+          if-no-files-found: error
+
+  # Draait bij elke build als proef (verzamelen, ondertekenen, controleren); alleen tags publiceren.
+  release:
+    needs: [version, linux, windows, macos]
+    runs-on: ubuntu-latest
+    # Een release die op github.com wordt aangemaakt start twee runs (tag-push en
+    # release published). Die wachten hier op elkaar en alleen de eerste publiceert.
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      V: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+      - name: Releasebestanden verzamelen
+        run: |
+          mkdir release
+          cp artifacts/windows/installer/SuosStorm-Setup-*.exe release/
+          cp artifacts/windows/windows/SuosStorm.exe "release/SuosStorm-$V-portable.exe"
+          cp artifacts/linux/*.deb release/
+          cp artifacts/macos/SuosStorm-*-macos.zip artifacts/macos/SuosStorm-*-macos.dmg release/
+          chmod 0755 artifacts/linux/suosstorm artifacts/linux/suosstorm-arm64 artifacts/linux/install.sh
+          (cd artifacts/linux && tar czf "../../release/suosstorm-$V-linux.tar.gz" \
+            suosstorm suosstorm-arm64 install.sh suosstorm.desktop suosstorm.png LICENSE)
+          cp LICENSE release/LICENSE.txt
+          (cd release && sha256sum * > SHA256SUMS)
+          ls -l release
+      - name: SHA256SUMS ondertekenen (releasesleutel)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          has_keys=false
+          grep -q 'BEGIN PUBLIC KEY' installer/signing-keys.pem && has_keys=true
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            if $has_keys && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error title=Release niet ondertekend::SuosStorm heeft een ondertekensleutel ingebouwd en weigert dus niet-ondertekende updates. Voeg het geheim UPDATE_SIGNING_KEY toe (Settings > Secrets and variables > Actions)."
+              exit 1
+            fi
+            echo "::warning title=Release niet ondertekend::Geen geheim UPDATE_SIGNING_KEY; publiceren zonder SHA256SUMS.sig."
+            exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/signing.pem"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in release/SHA256SUMS -out "$RUNNER_TEMP/sig"
+          rm -f "$key"
+          base64 -w0 "$RUNNER_TEMP/sig" > release/SHA256SUMS.sig
+          echo >> release/SHA256SUMS.sig
+          if $has_keys; then
+            # controleren met de publieke sleutel die in SuosStorm is ingebouwd
+            openssl pkeyutl -verify -pubin -inkey installer/signing-keys.pem -rawin -in release/SHA256SUMS -sigfile "$RUNNER_TEMP/sig"
+            echo "::notice title=Release ondertekend::SHA256SUMS.sig klopt met de sleutel in SuosStorm"
+          else
+            echo "::warning title=Sleutel niet ingebouwd::Er is wel ondertekend, maar installer/signing-keys.pem bevat nog geen publieke sleutel."
+          fi
+      - name: GitHub-release publiceren
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -qx SHA256SUMS; then
+              # de andere run (tag-push of release published) heeft de bestanden al gezet;
+              # vervangen zou bestanden van twee verschillende builds mengen
+              echo "::notice title=Al gepubliceerd::$GITHUB_REF_NAME heeft zijn bestanden al."
+              exit 0
+            fi
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --title "SuosStorm $V" --generate-notes
+          fi
