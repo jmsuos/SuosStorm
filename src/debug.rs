@@ -1004,6 +1004,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // Windows-paden
     fn mapping() {
         let maps = vec![PathMap { remote: "/var/www/html".into(), local: r"C:\proj\site".into() }];
         assert_eq!(to_local(&maps, "file:///var/www/html/src/a.php"), PathBuf::from(r"C:\proj\site\src\a.php"));

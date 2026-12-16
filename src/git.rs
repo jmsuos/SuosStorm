@@ -666,6 +666,7 @@ u UU N... 100644 100644 100644 100644 h1 h2 h3 conflict.rs\0\
     }
 
     #[test]
+    #[cfg(windows)] // Windows-paden
     fn rel() {
         let root = Path::new(r"C:\p");
         assert_eq!(rel_path(root, Path::new(r"C:\p\src\a.rs")).as_deref(), Some("src/a.rs"));

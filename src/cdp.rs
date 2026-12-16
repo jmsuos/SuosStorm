@@ -703,6 +703,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // Windows-paden
     fn regex_for_paths() {
         let r = url_regex(Path::new(r"C:\Pro jecten\app.v2\index.js"));
         assert_eq!(r, r"^file:///[cC]:\/Pro%20jecten\/app\.v2\/index\.js$|^[cC]:\\Pro jecten\\app\.v2\\index\.js$");

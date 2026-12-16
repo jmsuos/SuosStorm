@@ -85,14 +85,34 @@ fn main() {
         image::codecs::ico::IcoEncoder::new(f).encode_images(&frames).expect("ICO schrijven mislukt");
     }
 
-    // Icoon + versie-info in de .exe insluiten (alleen bij bouwen op Windows).
+    // Versie: SUOS_VERSION (gezet door de pipeline) of VERSION-bestand + "-dev"
+    println!("cargo:rerun-if-env-changed=SUOS_VERSION");
+    println!("cargo:rerun-if-env-changed=SUOS_VERSION_NUM");
+    println!("cargo:rerun-if-changed=VERSION");
+    let base = std::fs::read_to_string("VERSION").unwrap_or_default().trim().to_string();
+    let version = std::env::var("SUOS_VERSION").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| format!("{base}-dev"));
+    println!("cargo:rustc-env=SUOS_APP_VERSION={version}");
+
+    // Icoon + versie-info in de .exe insluiten (alleen bij bouwen op én voor Windows).
     #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let core = version.split(['-', '+']).next().unwrap_or("0.0.0").to_string();
+        let num = std::env::var("SUOS_VERSION_NUM").ok().filter(|v| !v.is_empty()).unwrap_or(format!("{core}.0"));
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().unwrap());
         res.set("ProductName", "SuosStorm");
         res.set("FileDescription", "SuosStorm IDE");
         res.set("CompanyName", "SuosStorm");
+        res.set("OriginalFilename", "SuosStorm.exe");
+        res.set("ProductVersion", &version);
+        res.set("FileVersion", &num);
+        let mut n = [0u64; 4];
+        for (i, p) in num.split('.').take(4).enumerate() {
+            n[i] = p.parse().unwrap_or(0);
+        }
+        let packed = (n[0] << 48) | (n[1] << 32) | (n[2] << 16) | n[3];
+        res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, packed);
+        res.set_version_info(winresource::VersionInfo::FILEVERSION, packed);
         if let Err(e) = res.compile() {
             println!("cargo:warning=Icoon niet ingesloten ({e}); de app werkt gewoon.");
         }
