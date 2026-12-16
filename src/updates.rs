@@ -29,6 +29,8 @@ pub struct UpdState {
     /// venster *Bijwerken* open
     pub open: bool,
     rx: Option<Receiver<Msg>>,
+    /// zoekopdracht gestart vanuit *Over SuosStorm*: een gevonden update meteen downloaden (zoals Chrome)
+    auto_download: bool,
     done: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
 }
@@ -58,6 +60,36 @@ impl SuosStorm {
         if manual {
             self.upd.open = true;
         }
+        self.begin_check(ctx, manual);
+    }
+
+    /// Bij het openen van *Over SuosStorm*: opnieuw controleren en een gevonden
+    /// update meteen downloaden, net als in Chrome/Brave.
+    pub(crate) fn about_check(&mut self, ctx: &egui::Context) {
+        if self.upd.updater.is_none() {
+            return;
+        }
+        match &self.upd.phase {
+            Phase::Idle | Phase::UpToDate | Phase::Error(_) => {
+                self.upd.phase = Phase::Idle;
+                self.upd.auto_download = true;
+                self.begin_check(ctx, true);
+            }
+            Phase::Available(r) if self.can_auto_update() => {
+                let r = r.clone();
+                self.start_download(ctx, r);
+            }
+            _ => {}
+        }
+    }
+
+    /// Kan deze installatie zichzelf bijwerken (geen ontwikkelbuild, bekende installatiewijze)?
+    fn can_auto_update(&self) -> bool {
+        self.upd.updater.as_ref().map(|u| u.kind != Kind::Manual && !u.is_dev()).unwrap_or(false)
+    }
+
+    /// `report`: fouten tonen in plaats van stil terug naar `Idle`.
+    fn begin_check(&mut self, ctx: &egui::Context, report: bool) {
         if matches!(self.upd.phase, Phase::Checking | Phase::Downloading(_) | Phase::Ready(_)) {
             return;
         }
@@ -70,7 +102,7 @@ impl SuosStorm {
         self.upd.rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Checked(u.latest(), manual));
+            let _ = tx.send(Msg::Checked(u.latest(), report));
             ctx.request_repaint();
         });
     }
@@ -96,7 +128,7 @@ impl SuosStorm {
         });
     }
 
-    pub(crate) fn poll_updates(&mut self) {
+    pub(crate) fn poll_updates(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.upd.rx else { return };
         let Ok(m) = rx.try_recv() else { return };
         self.upd.rx = None;
@@ -104,7 +136,10 @@ impl SuosStorm {
             Msg::Checked(Ok(r), manual) => {
                 self.persist.update_checked = now_secs();
                 let newer = self.upd.updater.as_ref().map(|u| u.newer(&r)).unwrap_or(false);
-                if newer {
+                let auto = std::mem::take(&mut self.upd.auto_download);
+                if newer && auto && self.can_auto_update() {
+                    self.start_download(ctx, r);
+                } else if newer {
                     if !manual {
                         self.set_status(format!("SuosStorm {} is beschikbaar — klik rechtsonder op ⬆ om bij te werken", r.version()), false);
                     }
@@ -114,6 +149,7 @@ impl SuosStorm {
                 }
             }
             Msg::Checked(Err(e), manual) => {
+                self.upd.auto_download = false;
                 self.upd.phase = if manual { Phase::Error(e) } else { Phase::Idle };
             }
             Msg::Prepared(Ok(p)) => self.upd.phase = Phase::Ready(p),
@@ -157,7 +193,7 @@ impl SuosStorm {
         if !self.upd.open {
             return;
         }
-        self.poll_updates();
+        self.poll_updates(ctx);
         let mut open = true;
         let mut download: Option<Release> = None;
         let mut restart = false;
@@ -257,6 +293,220 @@ impl SuosStorm {
         if restart {
             self.restart_for_update(ctx);
         }
+    }
+}
+
+impl SuosStorm {
+    /// Inhoud van *Over SuosStorm*: een kaart met naam, updatestatus en versie,
+    /// naar het voorbeeld van de Over-pagina van Chrome/Brave.
+    pub(crate) fn about_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut restart = false;
+        let mut check = false;
+        let mut download: Option<Release> = None;
+        let info = self.upd.updater.as_ref().map(|u| (u.kind, u.reason.clone(), u.is_dev()));
+        let auto = self.can_auto_update();
+        let dev = info.as_ref().map(|i| i.2).unwrap_or(VERSION.contains("-dev"));
+        let icon = self.brand.icon.clone();
+        let width = 440.0;
+        let row_margin = Margin::symmetric(16.0, 14.0);
+
+        egui::Frame::none()
+            .fill(th().panel_dark)
+            .stroke(Stroke::new(1.0_f32, th().border))
+            .rounding(10.0)
+            .show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // kop: logo en naam
+                egui::Frame::none().inner_margin(Margin::symmetric(16.0, 16.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if let Some(t) = &icon {
+                            ui.add(egui::Image::new(t).fit_to_exact_size(vec2(44.0, 44.0)));
+                            ui.add_space(8.0);
+                        }
+                        ui.label(RichText::new("SuosStorm").size(26.0).color(th().heading));
+                    });
+                });
+                ui.separator();
+                // status
+                egui::Frame::none().inner_margin(row_margin).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let (glyph, color) = match &self.upd.phase {
+                            _ if info.is_none() => (Some("i"), th().text_dim),
+                            Phase::Checking | Phase::Downloading(_) => (None, th().accent),
+                            Phase::Idle | Phase::UpToDate => (Some("✔"), th().ok),
+                            Phase::Available(_) | Phase::Ready(_) => (Some("⬆"), th().accent),
+                            Phase::Error(_) => (Some("!"), th().err),
+                        };
+                        status_icon(ui, glyph, color);
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            let title = |ui: &mut egui::Ui, t: String| {
+                                ui.label(RichText::new(t).size(15.0).color(th().text));
+                            };
+                            match &self.upd.phase {
+                                _ if info.is_none() => title(ui, "Automatisch bijwerken is hier niet beschikbaar".into()),
+                                Phase::Idle => title(ui, "SuosStorm".into()),
+                                Phase::Checking => title(ui, "Controleren op updates…".into()),
+                                Phase::UpToDate => title(ui, "SuosStorm is up-to-date".into()),
+                                Phase::Available(r) => {
+                                    title(ui, format!("SuosStorm {} is beschikbaar", r.version()));
+                                    if !auto {
+                                        let why = match &info {
+                                            Some((Kind::Manual, reason, _)) if !reason.is_empty() => reason.clone(),
+                                            _ if dev => "Dit is een ontwikkelbuild; die wordt niet automatisch bijgewerkt.".into(),
+                                            _ => String::new(),
+                                        };
+                                        if !why.is_empty() {
+                                            ui.label(RichText::new(why).small().color(th().warn));
+                                        }
+                                    }
+                                }
+                                Phase::Downloading(r) => {
+                                    let d = self.upd.done.load(AtomicOrd::Relaxed);
+                                    let t = self.upd.total.load(AtomicOrd::Relaxed);
+                                    let pct = if t > 0 { format!(" ({}%)", d * 100 / t) } else { String::new() };
+                                    title(ui, format!("SuosStorm wordt bijgewerkt naar {}{pct}", r.version()));
+                                }
+                                Phase::Ready(p) => {
+                                    title(ui, "Bijna up-to-date!".into());
+                                    ui.label(
+                                        RichText::new(format!("Start SuosStorm opnieuw om de update naar {} te voltooien.", p.version))
+                                            .color(th().text_dim),
+                                    );
+                                }
+                                Phase::Error(e) => {
+                                    title(ui, "Er is een fout opgetreden bij het controleren op updates".into());
+                                    ui.label(RichText::new(e).small().color(th().err));
+                                }
+                            }
+                            let build = if dev { "Ontwikkelbuild" } else { "Officiële build" };
+                            let bits = if cfg!(target_pointer_width = "64") { "64-bits" } else { "32-bits" };
+                            ui.label(RichText::new(format!("Versie {VERSION} ({build}) ({bits})")).color(th().accent));
+                            let mut sys = format!("{} {}", os_name(), std::env::consts::ARCH);
+                            if let Some((k, _, _)) = &info {
+                                if *k != Kind::Manual {
+                                    sys.push_str(&format!(" · {}", k.name()));
+                                }
+                            }
+                            ui.label(RichText::new(sys).small().color(th().text_dim));
+                        });
+                    });
+                    match &self.upd.phase {
+                        Phase::Downloading(_) => {
+                            let d = self.upd.done.load(AtomicOrd::Relaxed);
+                            let t = self.upd.total.load(AtomicOrd::Relaxed).max(1);
+                            ui.add_space(10.0);
+                            ui.add(egui::ProgressBar::new(d as f32 / t as f32).desired_height(6.0));
+                        }
+                        Phase::Ready(_) => {
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(36.0);
+                                if ui.button(RichText::new("Opnieuw starten").strong()).clicked() {
+                                    restart = true;
+                                }
+                            });
+                        }
+                        Phase::Available(r) => {
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(36.0);
+                                if auto && ui.button("Bijwerken").clicked() {
+                                    download = Some(r.clone());
+                                }
+                                if ui.button("Downloadpagina").clicked() {
+                                    ctx.open_url(egui::OpenUrl::new_tab(&r.url));
+                                }
+                            });
+                        }
+                        Phase::Error(_) | Phase::UpToDate | Phase::Idle if info.is_some() => {
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(36.0);
+                                let t = if matches!(self.upd.phase, Phase::Error(_)) { "Opnieuw proberen" } else { "Controleren op updates" };
+                                if ui.button(t).clicked() {
+                                    check = true;
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                });
+                ui.separator();
+                // links
+                let notes_url = match &self.upd.phase {
+                    Phase::Available(r) | Phase::Downloading(r) if !r.url.is_empty() => r.url.clone(),
+                    _ => format!("https://github.com/{}/releases", crate::update::REPO),
+                };
+                link_row(ui, ctx, "Wat is er nieuw in SuosStorm", &notes_url, row_margin);
+                ui.separator();
+                link_row(ui, ctx, "Hulp bij SuosStorm", &format!("https://github.com/{}", crate::update::REPO), row_margin);
+            });
+        ui.add_space(8.0);
+        ui.checkbox(&mut self.persist.auto_update, "Elke dag automatisch controleren op updates");
+
+        if check {
+            self.upd.phase = Phase::Idle;
+            self.about_check(ctx);
+        }
+        if let Some(r) = download {
+            self.start_download(ctx, r);
+        }
+        if restart {
+            self.restart_for_update(ctx);
+        }
+    }
+}
+
+/// Rond statuspictogram links in de kaart; zonder teken: draaiende spinner.
+fn status_icon(ui: &mut egui::Ui, glyph: Option<&str>, color: Color32) {
+    let size = vec2(26.0, 26.0);
+    match glyph {
+        None => {
+            ui.add_sized(size, egui::Spinner::new().size(20.0).color(color));
+        }
+        Some(g) => {
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let p = ui.painter();
+            p.circle_stroke(rect.center(), 11.0, Stroke::new(1.6_f32, color));
+            p.text(rect.center(), Align2::CENTER_CENTER, g, egui::FontId::proportional(13.0), color);
+        }
+    }
+}
+
+/// Klikbare rij over de volle breedte met ↗ rechts, die een webpagina opent.
+fn link_row(ui: &mut egui::Ui, ctx: &egui::Context, text: &str, url: &str, margin: Margin) {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let resp = egui::Frame::none()
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(text).color(th().text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new("↗").color(th().text_dim));
+                });
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_text(url)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().set(bg, egui::Shape::rect_filled(resp.rect, 0.0, th().hover));
+    }
+    if resp.clicked() {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+}
+
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        o => o,
     }
 }
 
