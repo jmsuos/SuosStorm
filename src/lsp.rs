@@ -386,6 +386,13 @@ pub struct CodeAction {
     raw: Value,
 }
 
+impl CodeAction {
+    /// Een actie van SuosStorm zelf (bijv. spelling) in dezelfde lijst als die van de server.
+    pub fn local(title: String, kind: String) -> CodeAction {
+        CodeAction { title, kind, preferred: false, disabled: None, key: "", raw: Value::Null }
+    }
+}
+
 /// Symbool uit het hele project (workspace/symbol).
 #[derive(Clone, Debug)]
 pub struct WsSymbol {
