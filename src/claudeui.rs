@@ -130,6 +130,14 @@ impl SuosStorm {
         if self.claude.running() || question.trim().is_empty() {
             return;
         }
+        if !self.project_trusted() {
+            // Claude Code leest .claude/settings.json (hooks, toestemmingen) uit de projectmap
+            self.claude.chat.user(&question);
+            self.claude.chat.items.push(Item::Error(
+                "Beperkte modus: vertrouw eerst dit project (balk bovenaan), want Claude Code gebruikt de instellingen en hooks uit .claude/ van het project.".into(),
+            ));
+            return;
+        }
         let Some(program) = claude::find_claude(&self.persist.claude_program) else {
             self.claude.chat.user(&question);
             self.claude.chat.items.push(Item::Error(
@@ -483,7 +491,10 @@ impl SuosStorm {
             self.open_link(ctx, root.as_deref(), &url);
         }
         if let Some(m) = retry {
-            self.persist.claude_mode = m;
+            // "Alles toestaan" geldt alleen voor deze ene beurt, niet blijvend voor alle projecten
+            if m != Mode::Bypass {
+                self.persist.claude_mode = m;
+            }
             self.claude_send(ctx, "Ga verder met de vorige opdracht; wat eerst niet mocht, mag nu wel.".into(), m);
         }
     }

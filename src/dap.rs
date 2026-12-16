@@ -64,7 +64,7 @@ impl Drop for PyConn {
 
 /// Opdracht om een script onder debugpy te starten.
 pub fn python_debug_command(python: &str, file: &Path, port: u16) -> String {
-    format!("{python} -X frozen_modules=off -m debugpy --listen 127.0.0.1:{port} --wait-for-client \"{}\"", file.display())
+    format!("{python} -X frozen_modules=off -m debugpy --listen 127.0.0.1:{port} --wait-for-client {}", crate::terminal::quote(&file.display().to_string()))
 }
 
 /// `python` (Windows: ook `py`), of None.
@@ -113,7 +113,8 @@ pub fn read_msg(r: &mut impl BufRead) -> Option<Value> {
             len = v.trim().parse::<usize>().ok();
         }
     }
-    let mut buf = vec![0u8; len?];
+    // een onzinnige lengte zou een enorme toewijzing (en afbreken) betekenen
+    let mut buf = vec![0u8; len.filter(|&n| n <= 256 << 20)?];
     r.read_exact(&mut buf).ok()?;
     serde_json::from_slice(&buf).ok()
 }

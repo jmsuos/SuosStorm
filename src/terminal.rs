@@ -62,6 +62,19 @@ pub fn shell_name(key: &str) -> &'static str {
     SHELLS.iter().find(|s| s.0 == key).map(|s| s.1).unwrap_or(SHELLS[0].1)
 }
 
+/// Zet een pad of naam veilig tussen aanhalingstekens voor de shell van `term_run`
+/// (cmd op Windows, sh elders). Op Windows kan `"` niet binnen quotes en zit het niet
+/// in bestandsnamen, dus het wordt weggelaten; sh krijgt enkele quotes, zodat `$(…)`,
+/// backticks en `$VAR` niet worden uitgevoerd.
+pub fn quote(s: &str) -> String {
+    let s: String = s.chars().filter(|c| !matches!(c, '\0' | '\n' | '\r')).collect();
+    if cfg!(windows) {
+        format!("\"{}\"", s.replace('"', ""))
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 fn shell_command(shell: &str, cmd: &str) -> Command {
     #[cfg(windows)]
     {
@@ -130,11 +143,17 @@ fn pump<R: Read + Send + 'static>(mut r: R, tx: Sender<Msg>, err: bool, repaint:
 
 #[cfg(test)]
 pub fn spawn(cmd: &str, cwd: &Path, repaint: Repaint) -> std::io::Result<Job> {
-    spawn_in(SHELLS[0].0, cmd, cwd, repaint)
+    spawn_in(SHELLS[0].0, cmd, cwd, repaint, false)
 }
 
-pub fn spawn_in(shell: &str, cmd: &str, cwd: &Path, repaint: Repaint) -> std::io::Result<Job> {
+/// `own`: een opdracht die SuosStorm zelf samenstelt (Docker, PHP-server, tests…). Dan
+/// zoekt cmd.exe programma's niet eerst in de projectmap, zodat een `docker.bat` of
+/// `node.cmd` uit een onbekend project niet in plaats van het echte programma draait.
+pub fn spawn_in(shell: &str, cmd: &str, cwd: &Path, repaint: Repaint, own: bool) -> std::io::Result<Job> {
     let mut c = shell_command(shell, cmd);
+    if own {
+        c.env("NoDefaultCurrentDirectoryInExePath", "1");
+    }
     c.current_dir(cwd)
         .env("FORCE_COLOR", "1")
         .env("CLICOLOR_FORCE", "1")
@@ -342,6 +361,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quoting() {
+        if cfg!(windows) {
+            assert_eq!(quote(r"C:\a b\x.php"), "\"C:\\a b\\x.php\"");
+            assert_eq!(quote("x\" & calc & \""), "\"x & calc & \"");
+        } else {
+            assert_eq!(quote("/tmp/$(id).html"), "'/tmp/$(id).html'");
+            assert_eq!(quote("a'b"), "'a'\\''b'");
+        }
+        assert!(!quote("a\nb").contains('\n'));
+    }
+
+    #[test]
     fn feeding() {
         let mut l: Vec<(String, u8)> = Vec::new();
         let mut st = Feed::default();
@@ -408,7 +439,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn powershell() {
-        let job = spawn_in("powershell", "Write-Output (1+2)", Path::new("."), Arc::new(|| {})).unwrap();
+        let job = spawn_in("powershell", "Write-Output (1+2)", Path::new("."), Arc::new(|| {}), false).unwrap();
         let mut out = String::new();
         loop {
             match job.rx.recv_timeout(Duration::from_secs(20)).unwrap() {

@@ -628,6 +628,9 @@ impl Lsp {
             return false;
         };
         let mut c = Command::new(&exe);
+        // npm-servers zijn .cmd-wrappers die `node` aanroepen; cmd.exe zou die eerst
+        // in de projectmap zoeken (de werkmap)
+        c.env("NoDefaultCurrentDirectoryInExePath", "1");
         c.args(&parts[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(r) = &self.root {
             c.current_dir(r);
@@ -1337,7 +1340,8 @@ fn read_message<R: BufRead>(rd: &mut R) -> Option<Value> {
                 }
             }
         }
-        let mut buf = vec![0u8; len?];
+        // een onzinnige lengte zou een enorme toewijzing (en afbreken) betekenen
+        let mut buf = vec![0u8; len.filter(|&n| n <= 256 << 20)?];
         rd.read_exact(&mut buf).ok()?;
         if let Ok(v) = serde_json::from_slice(&buf) {
             return Some(v);
