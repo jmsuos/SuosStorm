@@ -714,6 +714,17 @@ mod tests {
         assert!(u.newer(&r));
     }
 
+    /// De ingebouwde releasesleutel: openssl-handtekening (zoals de pipeline die maakt) klopt.
+    #[test]
+    fn built_in_key() {
+        let keys = parse_keys(SIGNING_KEYS).unwrap();
+        assert_eq!(keys.len(), 1);
+        let sums = b"abc123  SuosStorm-Setup-1.0.0.exe\n";
+        let sig = b"5B4A5V2aDZJF4t3Yi/151UoUCD6Oemfggs3dvTlYYvgJL6LI3+hxGk+5f9tGwNeRxqeb2gMbtOUm6ttnALOeDA==\n";
+        assert!(verify_sums(sums, sig, &keys).is_ok());
+        assert!(verify_sums(b"abc124  SuosStorm-Setup-1.0.0.exe\n", sig, &keys).is_err());
+    }
+
     #[test]
     fn sums_and_signature() {
         let sums = "0000000000000000000000000000000000000000000000000000000000000000  andere.exe\n\
