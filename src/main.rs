@@ -3,22 +3,31 @@
 #![allow(deprecated)]
 
 mod cdp;
+mod cursors;
 mod deco;
 mod debug;
 mod edit;
 mod editorconfig;
+mod emmet;
 mod fold;
 mod git;
 mod highlight;
+mod keymap;
 mod history;
 mod http;
 mod testrun;
 mod lsp;
+mod markdown;
 mod markup;
+mod media;
+mod multi;
 mod project;
+mod snippet;
 mod structure;
+mod templates;
 mod terminal;
 mod theme;
+mod viewer;
 
 use eframe::egui;
 use egui::text::{CCursor, CCursorRange, LayoutJob};
@@ -158,6 +167,10 @@ struct Persist {
     lang_indent: HashMap<String, (usize, bool)>,
     /// bladwijzers: (bestand, regel 0-gebaseerd)
     bookmarks: Vec<(PathBuf, usize)>,
+    /// live templates (Tab klapt de afkorting uit)
+    templates: Vec<snippet::Template>,
+    /// eigen sneltoetsen: actienaam (`{:?}`) → sneltoets ("" = geen)
+    keys: HashMap<String, String>,
 }
 
 impl Default for Persist {
@@ -193,6 +206,8 @@ impl Default for Persist {
             shell: "cmd".into(),
             lang_indent: HashMap::new(),
             bookmarks: Vec::new(),
+            templates: snippet::defaults(),
+            keys: HashMap::new(),
         }
     }
 }
@@ -300,6 +315,12 @@ enum Action {
     ToggleTests,
     CompareWithFile,
     ExtractVariable,
+    AddNextOccurrence,
+    RemoveOccurrence,
+    SelectAllOccurrences,
+    InsertTemplate,
+    EditTemplates,
+    EditKeymap,
     Refactor,
     SplitEditor,
 }
@@ -327,6 +348,8 @@ const ALL_ACTIONS: &[Action] = &[
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
     Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests,
     Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
+    Action::AddNextOccurrence, Action::RemoveOccurrence, Action::SelectAllOccurrences,
+    Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap,
 ];
 
 impl Action {
@@ -425,6 +448,12 @@ impl Action {
             Action::ToggleTests => "Testresultaten",
             Action::CompareWithFile => "Vergelijken met bestand…",
             Action::ExtractVariable => "Variabele extraheren",
+            Action::AddNextOccurrence => "Volgende voorkomen erbij selecteren",
+            Action::RemoveOccurrence => "Laatste voorkomen deselecteren",
+            Action::SelectAllOccurrences => "Alle voorkomens selecteren",
+            Action::InsertTemplate => "Live template invoegen…",
+            Action::EditTemplates => "Live templates…",
+            Action::EditKeymap => "Sneltoetsen aanpassen…",
             Action::Refactor => "Refactorings van de taalserver…",
             Action::SplitEditor => "Editor naast elkaar aan/uit",
         }
@@ -484,6 +513,10 @@ impl Action {
             Action::RunHttp => "Ctrl+Enter (in .http)",
             Action::RunTests => "Ctrl+Shift+F10",
             Action::ExtractVariable => "Ctrl+Alt+V",
+            Action::AddNextOccurrence => "Alt+J",
+            Action::RemoveOccurrence => "Alt+Shift+J",
+            Action::SelectAllOccurrences => "Ctrl+Alt+Shift+J",
+            Action::InsertTemplate => "Ctrl+J",
             Action::Refactor => "Ctrl+Alt+Shift+T",
             Action::ToggleDebug => "Alt+5",
             Action::RenameSymbol => "Shift+F6",
@@ -572,6 +605,14 @@ struct Tab {
     enc: Enc,
     /// geldende .editorconfig-eigenschappen
     ec: editorconfig::Props,
+    /// afbeelding: deze tab toont de afbeeldingsviewer in plaats van de editor
+    image: Option<viewer::ImageTab>,
+    /// Markdown en SVG: editor, voorbeeld of beide naast elkaar
+    view: viewer::View,
+    /// voorbeeld van Markdown of SVG (cache)
+    preview: viewer::Preview,
+    /// extra cursors (anker, cursor) naast die van egui
+    extra: Vec<(usize, usize)>,
 }
 
 impl Tab {
@@ -601,6 +642,10 @@ impl Tab {
             disk: None,
             enc: Enc::Utf8,
             ec: editorconfig::Props::default(),
+            image: None,
+            view: viewer::View::Both,
+            preview: viewer::Preview::default(),
+            extra: Vec::new(),
         }
     }
     fn title(&self) -> String {
@@ -892,6 +937,8 @@ struct CompItem {
     extra: Vec<(usize, usize, String)>,
     filter: String,
     sort: String,
+    /// live template (afkorting in `label`)
+    template: bool,
 }
 
 impl CompItem {
@@ -907,6 +954,7 @@ impl CompItem {
             extra: Vec::new(),
             filter: w.clone(),
             sort: w,
+            template: false,
         }
     }
 }
@@ -1030,6 +1078,10 @@ enum Dialog {
     History { uid: u64, list: Vec<(u64, PathBuf)>, sel: usize, old: Option<(usize, String)>, sides: bool },
     /// Symbool hernoemen: oude naam, nieuwe naam, positie (tekenindex), tab-uid
     RenameSymbol { old: String, name: String, ci: usize, uid: u64, focus: bool },
+    /// Live templates bewerken (index van de gekozen template)
+    Templates { sel: usize },
+    /// Sneltoetsen aanpassen
+    Keymap { filter: String },
 }
 
 enum TreeAct {
@@ -1142,6 +1194,16 @@ struct SuosStorm {
     /// tijdstip waarop "debuggen" een script startte (voor de melding als Xdebug niet verbindt)
     dbg_run: Option<Instant>,
     brand: Brand,
+    /// gebied van de afbeeldingsviewer in het vorige frame (Ctrl+scrollwiel zoomt daar de afbeelding)
+    zoom_rect: Option<Rect>,
+    /// afbeeldingen in het Markdown-voorbeeld: pad → texture (None = niet te laden)
+    md_images: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// Alt+klik of Alt+slepen (kolomselectie) die bezig is
+    col_drag: Option<cursors::ColDrag>,
+    /// uitgeklapte template of Emmet-afkorting met invulplekken
+    tpl: Option<templates::Session>,
+    /// *Sneltoetsen aanpassen*: actie waarvoor de volgende toets wordt vastgelegd
+    key_capture: Option<Action>,
 }
 
 // ───────────────────────────── Hulpfuncties ─────────────────────────────
@@ -1157,6 +1219,22 @@ fn set_sel(ctx: &egui::Context, id: Id, anchor: usize, cursor: usize) {
     st.cursor
         .set_char_range(Some(CCursorRange::two(CCursor::new(anchor), CCursor::new(cursor))));
     st.store(ctx, id);
+}
+
+/// Alle cursors van een tab: die van egui (primair) plus de extra.
+fn carets_of(ctx: &egui::Context, t: &Tab) -> multi::Carets {
+    let n = t.text.chars().count();
+    let p = get_sel(ctx, t.editor_id()).unwrap_or(t.sel);
+    let mut list = vec![(p.0.min(n), p.1.min(n))];
+    list.extend(t.extra.iter().map(|&(a, b)| (a.min(n), b.min(n))));
+    multi::normalize(&multi::Carets { list, primary: 0 })
+}
+
+fn store_carets(ctx: &egui::Context, t: &mut Tab, c: &multi::Carets) {
+    let m = c.main();
+    t.sel = m;
+    set_sel(ctx, t.editor_id(), m.0, m.1);
+    t.extra = c.extra();
 }
 
 /// `hidden`: bytebereiken van ingeklapte regels; die krijgen regelhoogte 0 en zijn onzichtbaar.
@@ -1681,6 +1759,11 @@ impl SuosStorm {
             dbg_open: HashSet::new(),
             dbg_run: None,
             brand: Brand::load(egui_ctx),
+            zoom_rect: None,
+            md_images: HashMap::new(),
+            col_drag: None,
+            tpl: None,
+            key_capture: None,
         };
         app.lsp.enabled = app.persist.lsp_enabled;
         app.lsp.overrides = app.persist.lsp_cmds.clone();
@@ -1813,6 +1896,23 @@ impl SuosStorm {
     fn open_file(&mut self, path: &Path, at: Option<(usize, usize)>) {
         if let Some(i) = self.tabs.iter().position(|t| t.path.as_deref() == Some(path)) {
             self.active = i;
+        } else if media::is_image(path) {
+            match viewer::ImageTab::load(path) {
+                Ok(img) => {
+                    let uid = self.next_uid;
+                    self.next_uid += 1;
+                    let mut t = Tab::new(uid, Some(path.to_path_buf()), String::new(), Lang::Plain);
+                    t.read_only = true;
+                    t.disk = mtime(path);
+                    t.image = Some(img);
+                    self.tabs.push(t);
+                    self.active = self.tabs.len() - 1;
+                }
+                Err(e) => {
+                    self.set_status(format!("Kan {} niet openen: {e}", path.display()), true);
+                    return;
+                }
+            }
         } else {
             match load_file(path) {
                 Ok(l) => {
@@ -1861,6 +1961,10 @@ impl SuosStorm {
     fn save_tab(&mut self, idx: usize, ask_path: bool) -> bool {
         if idx >= self.tabs.len() {
             return false;
+        }
+        // afbeeldingen worden niet bewerkt
+        if self.tabs[idx].image.is_some() {
+            return true;
         }
         let need_path = ask_path || self.tabs[idx].path.is_none();
         if need_path {
@@ -2017,6 +2121,17 @@ impl SuosStorm {
     fn reload_tab(&mut self, idx: usize) -> bool {
         let Some(t) = self.tabs.get_mut(idx) else { return false };
         let Some(p) = t.path.clone() else { return false };
+        if t.image.is_some() {
+            t.disk = mtime(&p);
+            return match viewer::ImageTab::load(&p) {
+                Ok(mut img) => {
+                    img.zoom = t.image.as_ref().map(|i| i.zoom).unwrap_or_default();
+                    t.image = Some(img);
+                    true
+                }
+                Err(_) => false,
+            };
+        }
         let Ok(l) = load_file(&p) else { return false };
         t.disk = mtime(&p);
         t.dirty = false;
@@ -2185,6 +2300,10 @@ impl SuosStorm {
             Action::ToggleTodo => self.toggle_bottom(Bottom::Todo),
             Action::RunHttp => self.run_http(ctx),
             Action::ExtractVariable => self.extract_variable(ctx),
+            Action::AddNextOccurrence | Action::RemoveOccurrence | Action::SelectAllOccurrences => self.occurrence_action(ctx, a),
+            Action::InsertTemplate => self.template_list(ctx),
+            Action::EditTemplates => self.dialog = Some(Dialog::Templates { sel: 0 }),
+            Action::EditKeymap => self.dialog = Some(Dialog::Keymap { filter: String::new() }),
             Action::Refactor => self.show_actions(ctx, Some("refactor")),
             Action::SplitEditor => self.toggle_split(),
             Action::RunTests => self.run_tests(ctx, String::new()),
@@ -2259,6 +2378,7 @@ impl SuosStorm {
                     self.term.focus = true;
                 }
             }
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset if self.image_zoom(a) => {}
             Action::ZoomIn => self.persist.font_size = (self.persist.font_size + 1.0).min(40.0),
             Action::ZoomOut => self.persist.font_size = (self.persist.font_size - 1.0).max(8.0),
             Action::ZoomReset => self.persist.font_size = 14.0,
@@ -3215,6 +3335,7 @@ impl SuosStorm {
                             snippet: c.snippet,
                             filter: c.filter,
                             sort: c.sort,
+                            template: false,
                         })
                         .collect();
                     self.lsp_comp = Some(LspComp { uid, items });
@@ -4072,6 +4193,10 @@ impl SuosStorm {
         let oid = self.git.status.oid.clone();
         let Some(t) = self.tabs.get_mut(idx) else { return };
         let Some(path) = t.path.clone() else { return };
+        if t.image.is_some() {
+            t.gitmarks = None;
+            return;
+        }
         let key = git::path_key(&path);
         let change = self.git.by_path.get(&key).copied();
         if matches!(change, Some(git::Change::Untracked) | Some(git::Change::Added)) {
@@ -4230,6 +4355,7 @@ impl SuosStorm {
         if tab.read_only {
             return;
         }
+        tab.extra.clear();
         let id = tab.editor_id();
         let (a, b) = get_sel(ctx, id).unwrap_or(tab.sel);
         let (lo, hi) = (a.min(b), a.max(b));
@@ -4463,6 +4589,17 @@ impl SuosStorm {
             scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.sort.cmp(&b.1.sort)));
             items.extend(scored.into_iter().take(150).map(|x| x.1.clone()));
         }
+        // live templates: precies de afkorting bovenaan, anders achteraan
+        if !prefix.is_empty() {
+            for t in self.persist.templates.iter().filter(|t| t.abbr.starts_with(&prefix) && t.applies(tab.lang.name())) {
+                let it = templates::comp_item(t);
+                if t.abbr == prefix {
+                    items.insert(0, it);
+                } else {
+                    items.push(it);
+                }
+            }
+        }
         if !prefix.is_empty() {
             for w in edit::completions(&tab.text, &prefix, tab.lang.keywords(), 50) {
                 if !items.iter().any(|i| i.label == w || i.insert == w) {
@@ -4471,7 +4608,7 @@ impl SuosStorm {
             }
         }
         // Eén suggestie die precies gelijk is aan wat er al staat, heeft geen zin.
-        if items.len() == 1 && items[0].insert == prefix && !items[0].snippet {
+        if items.len() == 1 && items[0].insert == prefix && !items[0].snippet && !items[0].template {
             items.clear();
         }
         if items.is_empty() {
@@ -4514,6 +4651,10 @@ impl SuosStorm {
             return;
         }
         let end = item.end.filter(|&e| e > cursor && e - cursor <= 200).unwrap_or(cursor);
+        if item.template {
+            self.expand_template_at(ctx, &item.label, start, cursor);
+            return;
+        }
         let (text, caret) = if item.snippet {
             lsp::strip_snippet(&item.insert)
         } else {
@@ -4643,9 +4784,10 @@ impl SuosStorm {
                 None => p.display().to_string(),
             }
         };
+        let keys = self.persist.keys.clone();
         let action_item = |a: Action| PItem {
             label: a.label().trim_end_matches('…').to_string(),
-            detail: a.shortcut().to_string(),
+            detail: keymap::effective(&keys, a),
             badge: "›",
             color: th().accent2,
             target: PTarget::Action(a),
@@ -4945,6 +5087,17 @@ impl SuosStorm {
     // ─────────── Sneltoetsen ───────────
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        // sneltoets vastleggen in *Sneltoetsen aanpassen*: niets anders doen
+        if self.capture_key(ctx) {
+            return;
+        }
+        // eigen sneltoetsen gaan voor de standaard
+        if let Some(a) = keymap::custom_action(ctx, &self.persist.keys) {
+            if ctx.input(|i| i.modifiers.alt) {
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+            }
+            self.run_action(ctx, a);
+        }
         // Shift Shift → Overal zoeken
         let (shift, other) = ctx.input(|i| {
             (
@@ -4982,12 +5135,41 @@ impl SuosStorm {
         let k = |m: Modifiers, key: Key| ctx.input_mut(|i| i.consume_key(m, key));
 
         // Editor-specifiek (alleen met focus in de editor)
-        let editor_focused = self
-            .tabs
-            .get(self.active)
-            .map(|t| ctx.memory(|m| m.has_focus(t.editor_id())))
-            .unwrap_or(false);
+        // egui haalt bij Esc de focus weg; de editor die net focus had, telt dan nog mee (en houdt hem)
+        let esc_now = ctx.input(|i| i.key_pressed(Key::Escape));
+        let esc_editor = esc_now && self.tabs.get(self.active).map(|t| ctx.memory(|m| m.had_focus_last_frame(t.editor_id()))).unwrap_or(false);
+        let editor_focused = esc_editor
+            || self
+                .tabs
+                .get(self.active)
+                .map(|t| ctx.memory(|m| m.has_focus(t.editor_id())))
+                .unwrap_or(false);
+        if esc_editor && !self.palette.open {
+            self.focus_editor = true;
+        }
         if editor_focused && !self.palette.open {
+            // invulplekken van een uitgeklapte template of Emmet-afkorting: Tab springt verder
+            // (ook als de aanvullijst open is; buiten de template gaat Tab gewoon verder hieronder)
+            if self.tpl.is_some() {
+                let shift_held = ctx.input(|i| i.modifiers.shift);
+                if self.completion.is_none() && k(Modifiers::NONE, Key::Escape) {
+                    self.end_template(ctx);
+                } else if !shift_held && ctx.input(|i| i.key_pressed(Key::Tab)) && self.template_next(ctx) {
+                    k(Modifiers::NONE, Key::Tab);
+                    self.close_completion();
+                }
+            }
+            // meerdere cursors: eerst, zodat tekst en toetsen naar alle cursors gaan
+            if k(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::J) {
+                self.occurrence_action(ctx, Action::SelectAllOccurrences);
+            } else if k(Modifiers::ALT | Modifiers::SHIFT, Key::J) {
+                self.occurrence_action(ctx, Action::RemoveOccurrence);
+            } else if k(alt, Key::J) {
+                self.occurrence_action(ctx, Action::AddNextOccurrence);
+            } else if k(ctrl, Key::J) {
+                self.run_action(ctx, Action::InsertTemplate);
+            }
+            self.multi_keys(ctx);
             // Alt+Enter vóór Enter: `consume_key` met NONE matcht ook Alt+Enter
             if k(alt, Key::Enter) {
                 self.show_intentions(ctx);
@@ -5073,7 +5255,10 @@ impl SuosStorm {
             } else if k(Modifiers::SHIFT, Key::Tab) {
                 self.editor_op(ctx, Op::Outdent);
             } else if k(Modifiers::NONE, Key::Tab) {
-                self.editor_op(ctx, Op::Indent);
+                // live template of Emmet-afkorting vóór de cursor, anders inspringen
+                if !self.try_expand(ctx) {
+                    self.editor_op(ctx, Op::Indent);
+                }
             } else if k(Modifiers::NONE, Key::Enter) {
                 self.editor_op(ctx, Op::Newline);
             }
@@ -5208,9 +5393,10 @@ impl SuosStorm {
             self.run_action(ctx, a);
         }
 
-        // Ctrl + scrollwiel → lettergrootte
+        // Ctrl + scrollwiel → lettergrootte (boven een afbeelding zoomt de afbeelding zelf)
         let zoom = ctx.input(|i| i.zoom_delta());
-        if (zoom - 1.0).abs() > 0.001 {
+        let over_image = self.zoom_rect.take().zip(ctx.input(|i| i.pointer.hover_pos())).map(|(r, p)| r.contains(p)).unwrap_or(false);
+        if (zoom - 1.0).abs() > 0.001 && !over_image {
             self.persist.font_size = (self.persist.font_size * zoom).clamp(8.0, 40.0);
         }
     }
@@ -5264,7 +5450,7 @@ impl SuosStorm {
                     ui.separator();
                 }
                 Some(a) => {
-                    let b = egui::Button::new(a.label()).shortcut_text(a.shortcut());
+                    let b = egui::Button::new(a.label()).shortcut_text(keymap::effective(&self.persist.keys, *a));
                     if ui.add(b).clicked() {
                         self.pending.push(*a);
                         ui.close_menu();
@@ -5320,6 +5506,8 @@ impl SuosStorm {
                                 Some(Action::CloseAll),
                                 None,
                                 Some(Action::Settings),
+                                Some(Action::EditTemplates),
+                                Some(Action::EditKeymap),
                                 None,
                                 Some(Action::Quit),
                             ],
@@ -5340,6 +5528,10 @@ impl SuosStorm {
                                 Some(Action::MoveLineDown),
                                 Some(Action::ExpandSelection),
                                 Some(Action::ShrinkSelection),
+                                Some(Action::AddNextOccurrence),
+                                Some(Action::RemoveOccurrence),
+                                Some(Action::SelectAllOccurrences),
+                                Some(Action::InsertTemplate),
                                 Some(Action::ToggleComment),
                                 Some(Action::Complete),
                                 None,
@@ -5572,7 +5764,9 @@ impl SuosStorm {
                             });
                             ui.separator();
                         }
-                        if let Some(t) = self.tabs.get(self.active) {
+                        if let Some(img) = self.tabs.get(self.active).and_then(|t| t.image.as_ref()) {
+                            ui.label(RichText::new(img.info()).small().color(th().text));
+                        } else if let Some(t) = self.tabs.get(self.active) {
                             let (l, c) = edit::line_col(&t.text, t.sel.1);
                             let sel_len = t.sel.0.abs_diff(t.sel.1);
                             let small = |s: String| RichText::new(s).small().color(th().text);
@@ -5611,6 +5805,10 @@ impl SuosStorm {
                                 if r.on_hover_text(tip).clicked() {
                                     self.pending.push(Action::Settings);
                                 }
+                            }
+                            let n = cursors::count(t);
+                            if n > 1 {
+                                ui.label(RichText::new(format!("{n} cursors")).small().color(th().accent));
                             }
                             if sel_len > 0 {
                                 ui.label(small(format!("{l1}:{c1} ({sel_len} tekens)", l1 = l + 1, c1 = c + 1)));
@@ -7892,7 +8090,11 @@ impl SuosStorm {
     /// na een klik in de tabbalk heeft de editor van het andere vak die nog even.
     fn editor_ui(&mut self, ui: &mut egui::Ui, idx: usize) -> bool {
         let rect = ui.available_rect_before_wrap();
-        self.editor_pane(ui, idx);
+        match self.tabs.get(idx).map(viewer::kind_of) {
+            Some(viewer::Kind::Image) => self.image_ui(ui, idx),
+            Some(viewer::Kind::Markdown | viewer::Kind::Svg) => self.preview_split_ui(ui, idx),
+            _ => self.editor_pane(ui, idx),
+        }
         ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().map(|p| rect.contains(p)).unwrap_or(false))
     }
 
@@ -8033,6 +8235,9 @@ impl SuosStorm {
         let lang = if tab.text.len() > 3_000_000 { Lang::Plain } else { tab.lang };
         let read_only = tab.read_only;
         let ro_owned = if read_only { tab.text.clone() } else { String::new() };
+        let extra = tab.extra.clone();
+        let old_sel = get_sel(&ctx, id).unwrap_or(tab.sel);
+        let mut mouse: Option<(Arc<egui::Galley>, Pos2, Rect)> = None;
         let mut ro_view: &str = ro_owned.as_str();
         let Tab { text, hl, scroll_line, sel, dirty, rev, .. } = tab;
         let font_l = font.clone();
@@ -8078,6 +8283,7 @@ impl SuosStorm {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let bg_idx = ui.painter().add(Shape::Noop);
+                    let multi_idx = ui.painter().add(Shape::Noop);
                     let sym_idx = ui.painter().add(Shape::Noop);
                     let exec_idx = ui.painter().add(Shape::Noop);
                     let (_space, gresp) = ui.allocate_exact_size(
@@ -8118,6 +8324,8 @@ impl SuosStorm {
                     let galley = out.galley.clone();
                     let gpos = out.galley_pos;
                     let clip = ui.clip_rect();
+                    cursors::paint_extra(ui, &galley, gpos, text, &extra, multi_idx);
+                    mouse = Some((galley.clone(), gpos, out.response.rect));
                     let cur = new_sel.unwrap_or(*sel);
                     let (cur_line, cur_col) = edit::line_col(text, cur.1);
 
@@ -8455,6 +8663,9 @@ impl SuosStorm {
 
         if run_http {
             self.run_http(&ctx);
+        }
+        if let (true, Some((g, gp, r))) = (is_active, &mouse) {
+            self.multi_mouse(&ctx, idx, g, *gp, *r, cw, old_sel);
         }
         if let (Some(l), Some(p)) = (edit_bp, self.tabs[idx].path.clone()) {
             self.edit_breakpoint(&p, l + 1);
@@ -9564,6 +9775,16 @@ impl SuosStorm {
                     });
                     ui.add_space(10.0);
                     egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                        ui.label("Toetsen en templates");
+                        ui.horizontal(|ui| {
+                            if ui.button("Sneltoetsen aanpassen…").clicked() {
+                                self.pending.push(Action::EditKeymap);
+                            }
+                            if ui.button("Live templates…").clicked() {
+                                self.pending.push(Action::EditTemplates);
+                            }
+                        });
+                        ui.end_row();
                         ui.label("Lettergrootte editor");
                         ui.add(egui::Slider::new(&mut self.persist.font_size, 8.0..=32.0).step_by(1.0));
                         ui.end_row();
@@ -9761,16 +9982,27 @@ impl SuosStorm {
                     self.apply_theme(ctx, id);
                 }
             }
+            Dialog::Templates { sel } => {
+                let mut sel_v = *sel;
+                keep &= self.templates_ui(ctx, &mut sel_v);
+                *sel = sel_v;
+            }
+            Dialog::Keymap { filter } => {
+                let mut f = std::mem::take(filter);
+                keep &= self.keymap_ui(ctx, &mut f);
+                *filter = f;
+            }
             Dialog::Shortcuts => {
                 win("Sneltoetsen").show(ctx, |ui| {
                     egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
                         egui::Grid::new("sc").num_columns(2).striped(true).spacing([24.0, 4.0]).show(ui, |ui| {
                             for a in ALL_ACTIONS {
-                                if a.shortcut().is_empty() {
+                                let sc = keymap::effective(&self.persist.keys, *a);
+                                if sc.is_empty() {
                                     continue;
                                 }
                                 ui.label(a.label().trim_end_matches('…'));
-                                ui.label(RichText::new(a.shortcut()).monospace().color(th().accent));
+                                ui.label(RichText::new(sc).monospace().color(th().accent));
                                 ui.end_row();
                             }
                             for (l, s) in [
@@ -10372,6 +10604,200 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::from_pixel(w, h, image::Rgba([200, 30, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn type_text(h: &mut Harness, s: &str) {
+        h.events.push(egui::Event::Text(s.into()));
+        h.frames(1);
+    }
+
+    /// Een afbeelding uit de projectboom opent in een tab met de viewer, zoals in PhpStorm.
+    #[test]
+    fn image_opens_in_viewer() {
+        let mut h = Harness::new("afbeelding");
+        let p = h.dir.join("logo.png");
+        std::fs::write(&p, png(40, 20)).unwrap();
+        h.app.open_file(&p, None);
+        h.frames(3);
+        assert_eq!(h.app.tabs.len(), 1);
+        let info = h.app.tabs[0].image.as_ref().expect("geen afbeeldingstab").info();
+        assert!(info.starts_with("40 × 20 · PNG"), "{info}");
+        // Ctrl+= zoomt de afbeelding, niet de letters
+        let font = h.app.persist.font_size;
+        h.action(Action::ZoomIn);
+        let z = h.app.tabs[0].image.as_ref().unwrap().zoom;
+        assert!(!z.fit && z.scale > 1.0, "{z:?}");
+        assert_eq!(h.app.persist.font_size, font);
+        // opslaan laat het bestand met rust
+        h.key(Key::S, Modifiers::COMMAND);
+        assert_eq!(std::fs::read(&p).unwrap(), png(40, 20));
+        // gewijzigd op schijf: opnieuw laden, zoom blijft
+        std::fs::write(&p, png(10, 12)).unwrap();
+        assert!(h.app.reload_tab(0));
+        h.frames(2);
+        let img = h.app.tabs[0].image.as_ref().unwrap();
+        assert!(img.info().starts_with("10 × 12"));
+        assert_eq!(img.zoom, z);
+        // kapotte afbeelding: melding, geen tab
+        let bad = h.dir.join("kapot.png");
+        std::fs::write(&bad, b"geen png").unwrap();
+        h.app.open_file(&bad, None);
+        assert_eq!(h.app.tabs.len(), 1);
+    }
+
+    /// Markdown en SVG tonen een voorbeeld naast de editor; de knoppen wisselen de weergave.
+    #[test]
+    fn markdown_and_svg_preview() {
+        let mut h = Harness::new("voorbeeld");
+        h.open("LEESMIJ.md", "# Kop\n\nTekst met **vet** en [link](andere.md).\n\n- een\n- [x] twee\n\n```php\necho 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![logo](logo.png)\n");
+        std::fs::write(h.dir.join("logo.png"), png(8, 8)).unwrap();
+        h.frames(2);
+        assert_eq!(h.app.tabs[0].view, viewer::View::Both);
+        assert_eq!(h.app.tabs[0].preview.md_blocks(), 6);
+        h.app.tabs[0].view = viewer::View::Preview;
+        h.frames(2);
+        h.app.tabs[0].view = viewer::View::Editor;
+        h.frames(2);
+        h.open("icoon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"><circle cx=\"12\" cy=\"12\" r=\"10\" fill=\"red\"/></svg>");
+        h.frames(2);
+        assert!(h.app.tabs[1].preview.svg_ready(), "geen SVG-voorbeeld");
+        // fout in de SVG: oude afbeelding blijft, met melding
+        h.app.tabs[1].text = "<svg".into();
+        h.app.tabs[1].rev += 1;
+        std::thread::sleep(Duration::from_millis(200));
+        h.frames(2);
+        assert!(!h.app.tabs[1].preview.svg_ready());
+    }
+
+    /// Alt+J selecteert het woord en de volgende voorkomens; typen gebeurt bij alle cursors.
+    #[test]
+    fn multiple_cursors() {
+        let mut h = Harness::new("cursors");
+        h.open("a.txt", "foo bar foo\nfoo");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(1, 1);
+        h.frames(1);
+        h.key(Key::J, Modifiers::ALT);
+        assert_eq!(h.app.tabs[0].sel, (0, 3));
+        h.key(Key::J, Modifiers::ALT);
+        h.key(Key::J, Modifiers::ALT);
+        assert_eq!(h.app.tabs[0].extra.len(), 2);
+        type_text(&mut h, "x");
+        assert_eq!(h.text(), "x bar x\nx");
+        h.key(Key::Backspace, Modifiers::NONE);
+        assert_eq!(h.text(), " bar \n");
+        type_text(&mut h, "ab");
+        h.key(Key::ArrowLeft, Modifiers::NONE);
+        type_text(&mut h, "-");
+        assert_eq!(h.text(), "a-b bar a-b\na-b");
+        // Esc: terug naar één cursor
+        h.key(Key::Escape, Modifiers::NONE);
+        assert!(h.app.tabs[0].extra.is_empty());
+        // Ctrl+Alt+Shift+J: alle voorkomens
+        h.app.tabs[0].text = "foo bar foo\nfoo".into();
+        h.app.tabs[0].rev += 1;
+        h.frames(1);
+        h.select(0, 0);
+        h.frames(1);
+        h.key(Key::J, Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT);
+        assert_eq!(h.app.tabs[0].extra.len(), 2);
+        // kopiëren en plakken: één regel per cursor
+        h.events.push(egui::Event::Paste("1\n2\n3".into()));
+        h.frames(1);
+        assert_eq!(h.text(), "1 bar 2\n3");
+    }
+
+    /// Tab klapt live templates en Emmet uit en springt daarna langs de invulplekken.
+    #[test]
+    fn templates_and_emmet() {
+        let mut h = Harness::new("templates");
+        h.open("a.php", "<?php\nfore");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(10, 10);
+        h.frames(1);
+        h.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(h.text(), "<?php\nforeach ($array as $value) {\n    \n}");
+        type_text(&mut h, "items");
+        h.key(Key::Tab, Modifiers::NONE);
+        type_text(&mut h, "item");
+        h.key(Key::Tab, Modifiers::NONE);
+        type_text(&mut h, "echo $item;");
+        assert_eq!(h.text(), "<?php\nforeach ($items as $item) {\n    echo $item;\n}");
+        assert!(h.app.tpl.is_none());
+        // gewone Tab na een onbekend woord springt in
+        h.open("b.php", "<?php\nxyz");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(9, 9);
+        h.frames(1);
+        h.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(h.text(), "<?php\nxyz    ");
+        // Emmet in HTML
+        h.open("c.html", "ul>li*2");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(7, 7);
+        h.frames(1);
+        h.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(h.text(), "<ul>\n    <li></li>\n    <li></li>\n</ul>");
+        type_text(&mut h, "A");
+        h.key(Key::Tab, Modifiers::NONE);
+        type_text(&mut h, "B");
+        assert_eq!(h.text(), "<ul>\n    <li>A</li>\n    <li>B</li>\n</ul>");
+        // Emmet in CSS
+        h.open("d.css", "a {\n  m10-auto\n}");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.open("e.css", "a {\n  df\n}");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(8, 8);
+        h.frames(1);
+        h.key(Key::Tab, Modifiers::NONE);
+        assert_eq!(h.text(), "a {\n  display: flex;\n}");
+        // Ctrl+J toont de templates voor de taal
+        h.open("f.js", "lo");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(2, 2);
+        h.frames(1);
+        h.key(Key::J, Modifiers::COMMAND);
+        let c = h.app.completion.as_ref().expect("geen lijst");
+        assert_eq!(c.items[0].label, "log");
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.text(), "console.log();");
+    }
+
+    /// Een eigen sneltoets werkt, en de oude standaardtoets van die actie niet meer.
+    #[test]
+    fn custom_shortcuts() {
+        let mut h = Harness::new("sneltoetsen");
+        h.app.persist.keys.insert(keymap::name_of(Action::ToggleComment), "Alt+Shift+C".into());
+        h.open("a.js", "x\n");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(0, 0);
+        h.frames(1);
+        h.key(Key::Slash, Modifiers::COMMAND);
+        assert_eq!(h.text(), "x\n");
+        h.key(Key::C, Modifiers::ALT | Modifiers::SHIFT);
+        assert_eq!(h.text(), "// x\n");
+        // vastleggen via het venster
+        h.app.key_capture = Some(Action::ToggleComment);
+        h.key(Key::K, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert_eq!(h.app.persist.keys.get("ToggleComment").map(String::as_str), Some("Ctrl+Shift+K"));
+        assert!(h.app.key_capture.is_none());
+        assert_eq!(keymap::effective(&h.app.persist.keys, Action::ToggleComment), "Ctrl+Shift+K");
     }
 
     /// Elke actie staat één keer in de lijst, met een eigen naam en sneltoets.

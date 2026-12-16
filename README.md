@@ -32,6 +32,11 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Naast elkaar** | *Beeld → Editor naast elkaar* of *Naast elkaar openen* in het tabmenu toont twee bestanden naast elkaar; klik in het andere vak om daar verder te werken. |
 | **Refactoren** | *Bewerken → Refactoren*: hernoemen (`Shift+F6`), *Variabele extraheren* (`Ctrl+Alt+V`: de selectie wordt een variabele op de regel erboven en je kiest meteen de naam; PHP, JavaScript, TypeScript, Python en Rust) en de refactorings van de taalserver voor de selectie (`Ctrl+Alt+Shift+T`, bijv. functie extraheren bij TypeScript). |
 | **Vergelijken** | Twee teksten naast elkaar met de wijzigingen gemarkeerd: *Naast elkaar vergelijken* in het git-paneel (HEAD ↔ huidige versie), *Naast elkaar* in de lokale geschiedenis en *Bestand → Vergelijken met bestand…*. |
+| **Afbeeldingen** | Een afbeelding uit de projectboom (PNG, JPG, GIF, WebP, BMP, ICO) opent in een eigen tab, zoals in PhpStorm: op een ruitjesachtergrond (voor doorzichtige delen), passend in het venster of op ware grootte (`1:1`), zoomen met `+`/`−`, `Ctrl+=`/`Ctrl+-`/`Ctrl+0` of `Ctrl+scrollwiel`. Afmetingen, formaat en bestandsgrootte staan in de werkbalk en de statusbalk. Wijzigt het bestand buiten SuosStorm, dan wordt het opnieuw geladen. |
+| **Voorbeeld (Markdown en SVG)** | `.md`- en `.svg`-bestanden openen met de editor links en een voorbeeld rechts dat meeloopt terwijl je typt; boven de editor kies je *Editor*, *Editor en voorbeeld* of *Voorbeeld*. Markdown: koppen, opmaak, lijsten en taaklijsten, citaten, codeblokken met kleuren, tabellen, lokale afbeeldingen en links (web in de browser, andere bestanden in de editor). SVG: getekend op schermresolutie, met zoomen; bij een fout blijft het laatste goede beeld staan met de melding erboven. |
+| **Meerdere cursors** | `Alt+klik` zet een extra cursor, `Alt+slepen` maakt een kolomselectie. `Alt+J` selecteert het woord onder de cursor en daarna steeds het volgende voorkomen, `Alt+Shift+J` haalt het laatste weer weg, `Ctrl+Alt+Shift+J` selecteert alle voorkomens. Typen, Backspace/Delete, Enter, Tab, pijltjes, Home/End, knippen, kopiëren en plakken werken bij alle cursors (plak je evenveel regels als er cursors zijn, dan krijgt elke cursor één regel). `Esc` of een gewone klik gaat terug naar één cursor. |
+| **Live templates en Emmet** | Typ een afkorting en druk op `Tab`: `fore`, `forek`, `pubf`, `con`, `try` (PHP), `log`, `fn`, `for`, `fof` (JavaScript/TypeScript), `def`, `main` (Python), `test`, `pln` (Rust). `Tab` springt daarna langs de invulplekken; een plek die vaker voorkomt (zoals `i` in `for`) vul je in één keer in. `Ctrl+J` toont de templates voor de taal; ze staan ook in de aanvullijst. Eigen templates maak je in *Bestand → Live templates…*. In HTML (en in PHP-bestanden buiten `<?php ?>`) klapt `Tab` Emmet-afkortingen uit, zoals `!`, `ul>li.item$*3`, `a[href=/]{Home}` of `(dt+dd)*2`; in CSS onder meer `m10-20`, `w100p`, `df`, `posa`, `jcsb` en `c#f`. |
+| **Sneltoetsen aanpassen** | *Bestand → Sneltoetsen aanpassen…* (of de knop in *Instellingen*): per actie een andere toets kiezen, weghalen of terugzetten. Dubbel gebruikte toetsen worden gemeld; de oude toets van een aangepaste actie doet niets meer. Menu's, *Overal zoeken* en `F1` tonen de eigen toetsen. |
 | **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
 | **Thema's** | *Vice City* (standaard, Miami Vice / GTA VI: neonroze, zonsondergang, synthwave-welkomstscherm met palmbomen), *Neon Nacht* (cyberpunk), *Ocean Drive* (licht) en *Darcula* (klassiek). Kiezen via *Instellingen*, *Beeld → Thema*, `Ctrl+Alt+T` of `suosstorm.exe --thema neon`. |
@@ -122,6 +127,11 @@ Zet de map in een GitHub-repository. De workflow `.github/workflows/build-window
 | Debugpaneel | `Alt+5` |
 | Hernoemen / code opmaken | `Shift+F6` / `Ctrl+Alt+L` |
 | Variabele extraheren / refactorings | `Ctrl+Alt+V` / `Ctrl+Alt+Shift+T` |
+| Extra cursor / kolomselectie | `Alt+klik` / `Alt+slepen` |
+| Volgend voorkomen erbij / weg / alle | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J` |
+| Live template of Emmet uitklappen / volgende plek | `Tab` |
+| Live template invoegen | `Ctrl+J` |
+| Afbeelding zoomen | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, `Ctrl+scrollwiel` |
 | Blok in- / uitklappen | `Ctrl+Shift+-` / `Ctrl+Shift+=` |
 | Alles in- / uitklappen | `Ctrl+Alt+-` / `Ctrl+Alt+=` |
 | Tab sluiten | `Ctrl+F4` |
@@ -155,6 +165,15 @@ src/
   testrun.rs    testframework herkennen, JUnit-XML en cargo-uitvoer lezen
   theme.rs      thema's (alle kleuren) en contrastcontrole
   deco.rs       decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
+  media.rs      afbeeldingen decoderen en SVG tekenen (image, resvg)
+  markdown.rs   Markdown-parser voor het voorbeeld
+  viewer.rs     UI: afbeeldingsviewer en voorbeeld naast de editor
+  multi.rs      meerdere cursors: bewerken, verplaatsen, Alt+J, kolomselectie
+  cursors.rs    UI: toetsen en muis voor meerdere cursors
+  snippet.rs    live templates: syntaxis, standaardtemplates, invulplekken
+  emmet.rs      Emmet-afkortingen voor HTML en CSS
+  templates.rs  UI: uitklappen met Tab, invulplekken, venster *Live templates*
+  keymap.rs     eigen sneltoetsen en het venster *Sneltoetsen aanpassen*
 build.rs        huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maakt het .ico
 ```
 
