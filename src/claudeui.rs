@@ -127,6 +127,10 @@ impl SuosStorm {
     }
 
     pub(crate) fn claude_send(&mut self, ctx: &egui::Context, question: String, mode: Mode) {
+        if let Some(cmd) = crate::buddy::parse_cmd(&question) {
+            self.buddy_cmd(ctx, cmd, &question);
+            return;
+        }
         if self.claude.running() || question.trim().is_empty() {
             return;
         }
@@ -162,6 +166,7 @@ impl SuosStorm {
             session: self.claude.chat.session.clone(),
             mode,
             model: self.persist.claude_model.clone(),
+            system: self.buddy_system(),
         };
         let c = ctx.clone();
         let repaint: terminal::Repaint = Arc::new(move || c.request_repaint());
@@ -179,6 +184,7 @@ impl SuosStorm {
 
     /// Gebeurtenissen van de lopende beurt verwerken (elk frame).
     pub(crate) fn poll_claude(&mut self, ctx: &egui::Context) {
+        self.poll_buddy();
         let Some(run) = &self.claude.run else { return };
         let mut events = Vec::new();
         while let Ok(e) = run.rx.try_recv() {
@@ -208,6 +214,7 @@ impl SuosStorm {
                 self.reindex(ctx);
                 self.git_refresh(ctx);
             }
+            self.buddy_after_turn(ctx);
         } else {
             ctx.request_repaint_after(Duration::from_millis(500)); // looptijd bijwerken
         }
@@ -290,13 +297,28 @@ impl SuosStorm {
             send = true;
         }
         let hint = if self.claude.running() { "Claude is bezig…" } else { "Vraag Claude iets over dit project (Enter = versturen, Shift+Enter = nieuwe regel)" };
-        let te = egui::TextEdit::multiline(&mut self.claude.input)
-            .id(id)
-            .hint_text(hint)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .lock_focus(true);
-        let r = egui::ScrollArea::vertical().max_height(200.0).id_source("claude_input_scroll").show(ui, |ui| ui.add(te)).inner;
+        // het /buddy-maatje rechts naast de invoer
+        let narrow = ui.available_width() < 300.0;
+        let bw = self.buddy_width(ui, narrow);
+        let mut r = None;
+        ui.horizontal_top(|ui| {
+            let w = (ui.available_width() - bw).max(80.0);
+            let h = ui.available_height();
+            ui.allocate_ui_with_layout(vec2(w, h), egui::Layout::top_down(Align::Min), |ui| {
+                ui.set_width(w);
+                let te = egui::TextEdit::multiline(&mut self.claude.input)
+                    .id(id)
+                    .hint_text(hint)
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY)
+                    .lock_focus(true);
+                r = Some(egui::ScrollArea::vertical().max_height(200.0).id_source("claude_input_scroll").show(ui, |ui| ui.add(te)).inner);
+            });
+            if bw > 0.0 {
+                self.buddy_ui(ui, ctx, narrow);
+            }
+        });
+        let Some(r) = r else { return };
         if self.claude.focus {
             r.request_focus();
             self.claude.focus = false;
@@ -367,6 +389,7 @@ impl SuosStorm {
                         self.claude_empty_ui(ui);
                     }
                     let ClaudeState { chat, md, open, .. } = &mut self.claude;
+                    let (bones, soul, hatching) = (self.buddy.bones(), self.persist.buddy.as_ref(), self.buddy.hatching());
                     let last_summary = chat.items.iter().rposition(|i| matches!(i, Item::Summary(_)));
                     for (k, it) in chat.items.iter().enumerate() {
                         ui.push_id(k, |ui| match it {
@@ -413,6 +436,7 @@ impl SuosStorm {
                                     tool_details_ui(ui, t);
                                 }
                             }
+                            Item::Buddy => crate::buddyui::card_ui(ui, bones, soul, hatching),
                             Item::Error(e) => {
                                 egui::Frame::none().fill(alpha(th().err, 30)).rounding(4.0).inner_margin(Margin::same(6.0)).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
