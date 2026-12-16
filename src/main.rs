@@ -3,6 +3,8 @@
 #![allow(deprecated)]
 
 mod cdp;
+mod claude;
+mod claudeui;
 mod dap;
 mod cursors;
 mod db;
@@ -199,6 +201,18 @@ struct Persist {
     deploy: HashMap<String, Vec<deploy::Target>>,
     /// laatste controle op updates (Unix-seconden)
     update_checked: u64,
+    /// paneel Claude Code tonen
+    show_claude: bool,
+    /// wat Claude zonder te vragen mag (--permission-mode)
+    claude_mode: claude::Mode,
+    /// model-alias voor Claude Code ("" = standaard)
+    claude_model: String,
+    /// eigen pad naar `claude` ("" = zoeken)
+    claude_program: String,
+    /// actief bestand en cursorregel meesturen
+    claude_file_ctx: bool,
+    /// laatste Claude Code-sessie per projectmap (om verder te gaan na een herstart)
+    claude_sessions: HashMap<String, String>,
 }
 
 impl Default for Persist {
@@ -245,6 +259,12 @@ impl Default for Persist {
             db_active: None,
             deploy: HashMap::new(),
             update_checked: 0,
+            show_claude: false,
+            claude_mode: claude::Mode::default(),
+            claude_model: String::new(),
+            claude_program: String::new(),
+            claude_file_ctx: true,
+            claude_sessions: HashMap::new(),
         }
     }
 }
@@ -366,6 +386,8 @@ enum Action {
     CheckUpdates,
     Refactor,
     SplitEditor,
+    ToggleClaude,
+    AskClaude,
 }
 
 const ALL_ACTIONS: &[Action] = &[
@@ -393,6 +415,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
     Action::AddNextOccurrence, Action::RemoveOccurrence, Action::SelectAllOccurrences,
     Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap, Action::CheckUpdates,
+    Action::ToggleClaude, Action::AskClaude,
 ];
 
 impl Action {
@@ -505,6 +528,8 @@ impl Action {
             Action::CheckUpdates => "Controleren op updates…",
             Action::Refactor => "Refactorings van de taalserver…",
             Action::SplitEditor => "Editor naast elkaar aan/uit",
+            Action::ToggleClaude => "Claude Code",
+            Action::AskClaude => "Vraag Claude over selectie",
         }
     }
 
@@ -592,6 +617,7 @@ impl Action {
             Action::ToggleBookmark => "F11",
             Action::ShowBookmarks => "Shift+F11",
             Action::ToggleTodo => "",
+            Action::ToggleClaude => "Ctrl+Shift+I",
             _ => "",
         }
     }
@@ -640,6 +666,7 @@ fn editor_context_menu(
         }
         items.extend([Action::FormatCode, Action::ToggleComment]);
     }
+    items.push(Action::AskClaude);
     for a in items {
         let b = egui::Button::new(a.label()).shortcut_text(keymap::effective(keys, a));
         if ui.add(b).clicked() {
@@ -1284,6 +1311,8 @@ struct SuosStorm {
     db: dbui::DbState,
     /// paneel Deployment
     deploy: deployui::DeployState,
+    /// paneel Claude Code
+    claude: claudeui::ClaudeState,
     /// venster voor browserdebuggen open
     browser_dlg: bool,
     /// laatste controle op wijzigingen van buitenaf
@@ -1884,6 +1913,7 @@ impl SuosStorm {
             speller: None,
             db: Default::default(),
             deploy: Default::default(),
+            claude: Default::default(),
             browser_dlg: false,
             disk_checked: Instant::now(),
             window_focused: true,
@@ -2467,6 +2497,8 @@ impl SuosStorm {
             }
             Action::Refactor => self.show_actions(ctx, Some("refactor")),
             Action::SplitEditor => self.toggle_split(),
+            Action::ToggleClaude => self.toggle_claude(ctx),
+            Action::AskClaude => self.ask_claude(),
             Action::RunTests => self.run_tests(ctx, String::new()),
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
             Action::ToggleDatabase => self.toggle_bottom(Bottom::Database),
@@ -5576,6 +5608,8 @@ impl SuosStorm {
             Some(Action::UploadFile)
         } else if k(alt, Key::Num0) {
             Some(Action::ToggleGit)
+        } else if k(cs, Key::I) {
+            Some(Action::ToggleClaude)
         } else if k(ctrl, Key::S) {
             Some(Action::Save)
         } else if k(ctrl, Key::O) {
@@ -5830,6 +5864,7 @@ impl SuosStorm {
                                 Some(Action::ToggleTests),
                                 Some(Action::ToggleDatabase),
                                 Some(Action::ToggleDeploy),
+                                Some(Action::ToggleClaude),
                                 None,
                                 Some(Action::SplitEditor),
                                 None,
@@ -10322,6 +10357,25 @@ impl SuosStorm {
                         self.term_run(cmd, ctx);
                         self.term.lines.push(("Klik na afloop op 'Herstarten' bij Instellingen → Taalservers.".into(), TLine::Info));
                     }
+                    ui.separator();
+                    ui.label(RichText::new("Claude Code").strong().color(th().heading));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Programma").small().color(th().text));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.persist.claude_program)
+                                .hint_text("leeg = claude zoeken in PATH")
+                                .desired_width(260.0),
+                        );
+                        match claude::find_claude(&self.persist.claude_program) {
+                            Some(p) => ui.label(RichText::new("✓").color(th().ok)).on_hover_text(p.display().to_string()),
+                            None => ui.label(RichText::new("niet gevonden").small().color(th().warn)),
+                        };
+                    });
+                    ui.label(
+                        RichText::new("Log één keer in met `claude` in een terminal; het paneel (Ctrl+Shift+I) gebruikt die login.")
+                            .small()
+                            .color(th().text_dim),
+                    );
                     ui.add_space(8.0);
                     if ui.button("Sluiten").clicked() {
                         keep = false;
@@ -10699,6 +10753,7 @@ impl SuosStorm {
         self.update_typos(ctx);
         self.poll_db();
         self.poll_deploy(ctx);
+        self.poll_claude(ctx);
         self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
@@ -10738,6 +10793,7 @@ impl SuosStorm {
         self.status_ui(ctx);
         self.bottom_ui(ctx);
         self.project_ui(ctx);
+        self.claude_ui(ctx);
         self.structure_ui(ctx);
         self.central_ui(ctx);
         self.palette_ui(ctx);
@@ -10817,6 +10873,7 @@ impl Drop for SuosStorm {
         if let Some(j) = &self.term.job {
             j.kill();
         }
+        self.claude_stop();
     }
 }
 
@@ -11038,6 +11095,83 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         h.frames(2);
         assert!(!h.app.tabs[1].preview.svg_ready());
+    }
+
+    /// Claude Code-paneel met een nep-`claude`: selectie meesturen, Enter verstuurt,
+    /// het antwoord verschijnt en een door "Claude" gewijzigd bestand wordt herladen.
+    #[test]
+    fn claude_panel() {
+        let mut h = Harness::new("claude");
+        let file = h.open("a.txt", "oud\n");
+        h.select(0, 3);
+        h.action(Action::AskClaude);
+        h.frames(2);
+        assert!(h.app.persist.show_claude);
+        let snip = h.app.claude.snippet.clone().expect("selectie als context");
+        assert_eq!((snip.text.as_str(), snip.lines), ("oud", (1, 1)));
+        assert!(h.ctx.memory(|m| m.has_focus(Id::new(claudeui::INPUT_ID))), "invoerveld moet focus hebben");
+
+        // nep-claude: wijzigt a.txt en geeft vaste stream-json-uitvoer
+        let path = file.display().to_string();
+        let jsonl = [
+            serde_json::json!({"type":"system","subtype":"init","session_id":"sessie-1","model":"nep-model"}),
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Write","input":{"file_path": path,"content":"nieuw\n"}}]}}),
+            serde_json::json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}),
+            serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Bestand **bijgewerkt**."}]}}),
+            serde_json::json!({"type":"result","subtype":"success","is_error":false,"result":"Bestand bijgewerkt.","session_id":"sessie-1","num_turns":2}),
+        ]
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        let out = h.dir.join("uit.jsonl");
+        std::fs::write(&out, jsonl).unwrap();
+        let script = if cfg!(windows) {
+            let s = h.dir.join("nepclaude.cmd");
+            std::fs::write(&s, format!("@echo off\r\n>\"{}\" echo nieuw\r\ntype \"{}\"\r\n", file.display(), out.display())).unwrap();
+            s
+        } else {
+            let s = h.dir.join("nepclaude");
+            std::fs::write(&s, format!("#!/bin/sh\necho nieuw > '{}'\ncat '{}'\n", file.display(), out.display())).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&s, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            s
+        };
+        h.app.persist.claude_program = script.display().to_string();
+        // mtime moet zichtbaar verschillen van die bij het openen
+        std::thread::sleep(Duration::from_millis(50));
+
+        h.events.push(egui::Event::Text("Maak er nieuw van".into()));
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::NONE);
+        assert!(h.app.claude.input.is_empty(), "Enter moet versturen, niet een regel toevoegen");
+        assert!(h.app.claude.snippet.is_none());
+        for _ in 0..200 {
+            if !h.app.claude.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+            h.frames(1);
+        }
+        assert!(!h.app.claude.running(), "nep-claude stopt niet");
+        let items = &h.app.claude.chat.items;
+        assert!(matches!(&items[0], claude::Item::User(t) if t.contains("Maak er nieuw van") && t.contains("a.txt:1–1")), "{items:?}");
+        assert!(items.iter().any(|i| matches!(i, claude::Item::Assistant { text, done: true } if text == "Bestand **bijgewerkt**.")), "{items:?}");
+        assert!(!items.iter().any(|i| matches!(i, claude::Item::Error(_))), "{items:?}");
+        assert_eq!(h.app.claude.chat.session.as_deref(), Some("sessie-1"));
+        assert_eq!(h.app.persist.claude_sessions.get("").map(String::as_str), Some("sessie-1"));
+        assert_eq!(h.app.claude.chat.changed, vec![file.clone()]);
+        h.frames(2);
+        assert_eq!(h.app.tabs[0].text.trim_end(), "nieuw", "tab moet herladen zijn");
+
+        // Ctrl+Shift+I met focus in het invoerveld verbergt het paneel
+        h.app.claude.focus = true;
+        h.frames(2);
+        h.key(Key::I, Modifiers::COMMAND | Modifiers::SHIFT);
+        assert!(!h.app.persist.show_claude);
     }
 
     /// Rechtsklik in de editor behoudt de selectie en opent het contextmenu.
