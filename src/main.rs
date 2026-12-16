@@ -38,6 +38,7 @@ mod structure;
 mod templates;
 mod terminal;
 mod theme;
+mod trust;
 mod update;
 mod updates;
 mod viewer;
@@ -213,6 +214,10 @@ struct Persist {
     claude_file_ctx: bool,
     /// laatste Claude Code-sessie per projectmap (om verder te gaan na een herstart)
     claude_sessions: HashMap<String, String>,
+    /// projectmappen die je vertrouwt (git, taalservers en Claude Code mogen draaien)
+    trusted_projects: Vec<PathBuf>,
+    /// eerder geopende projecten zijn eenmalig als vertrouwd overgenomen
+    trust_migrated: bool,
 }
 
 impl Default for Persist {
@@ -265,6 +270,8 @@ impl Default for Persist {
             claude_program: String::new(),
             claude_file_ctx: true,
             claude_sessions: HashMap::new(),
+            trusted_projects: Vec::new(),
+            trust_migrated: false,
         }
     }
 }
@@ -1358,6 +1365,8 @@ struct SuosStorm {
     tpl: Option<templates::Session>,
     /// *Sneltoetsen aanpassen*: actie waarvoor de volgende toets wordt vastgelegd
     key_capture: Option<Action>,
+    /// balk 'beperkte modus' weggeklikt voor dit project
+    trust_hidden: bool,
 }
 
 // ───────────────────────────── Hulpfuncties ─────────────────────────────
@@ -1945,7 +1954,13 @@ impl SuosStorm {
             col_drag: None,
             tpl: None,
             key_capture: None,
+            trust_hidden: false,
         };
+        app.migrate_trust();
+        // "Alles toestaan" (ook opdrachten) blijft niet over een herstart heen staan
+        if app.persist.claude_mode == claude::Mode::Bypass {
+            app.persist.claude_mode = claude::Mode::AcceptEdits;
+        }
         app.lsp.enabled = app.persist.lsp_enabled;
         app.lsp.overrides = app.persist.lsp_cmds.clone();
         {
@@ -2057,6 +2072,8 @@ impl SuosStorm {
         self.persist.last_project = Some(root.clone());
         self.persist.show_project = true;
         self.reindex(ctx);
+        self.trust_hidden = false;
+        self.sync_lsp_enabled();
         self.lsp.set_root(Some(root.clone()));
         for t in &mut self.tabs {
             t.lsp_path = None;
@@ -2592,7 +2609,7 @@ impl SuosStorm {
             }
             Action::PhpServer => {
                 let root = self.root.clone().unwrap_or_else(|| self.term.cwd.clone());
-                let cmd = format!("php -S localhost:8000 -t \"{}\"", root.display());
+                let cmd = format!("php -S localhost:8000 -t {}", terminal::quote(&root.display().to_string()));
                 self.persist.show_bottom = true;
                 self.bottom = Bottom::Terminal;
                 self.term_run(cmd, ctx);
@@ -3362,6 +3379,14 @@ impl SuosStorm {
                 t.dirty = true;
                 t.rev += 1;
             } else {
+                // niet-geopende bestanden alleen binnen het project op schijf wijzigen
+                let inside = self.root.as_deref().is_some_and(|r| {
+                    !path.components().any(|c| matches!(c, std::path::Component::ParentDir)) && trust::is_trusted(&[r.to_path_buf()], &path)
+                });
+                if !inside {
+                    errors.push(format!("{} valt buiten het project en is niet gewijzigd", path.display()));
+                    continue;
+                }
                 match load_file(&path) {
                     Ok(l) if !l.read_only => {
                         let mut text = l.text;
@@ -4043,7 +4068,7 @@ impl SuosStorm {
     // ─────────── Git ───────────
 
     fn git_refresh(&mut self, ctx: &egui::Context) {
-        if self.git.status_rx.is_some() {
+        if self.git.status_rx.is_some() || !self.project_trusted() {
             return;
         }
         let Some(root) = self.root.clone() else { return };
@@ -4222,9 +4247,9 @@ impl SuosStorm {
         let file = self.git.log_file.clone();
         self.git.show_rx = Some(bg(ctx, move || {
             let res = if what.starts_with("stash@") {
-                git::run(&root, &["stash", "show", "-p", "--stat", "--no-color", &what], None)
+                git::run(&root, &["stash", "show", "-p", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", &what], None)
             } else {
-                let mut a = vec!["show", "--stat", "--patch", "--no-color", "--format=commit %H%nAuteur: %an <%ae>%nDatum:  %ad%n%n%B", what.as_str()];
+                let mut a = vec!["show", "--stat", "--patch", "--no-color", "--no-ext-diff", "--no-textconv", "--format=commit %H%nAuteur: %an <%ae>%nDatum:  %ad%n%n%B", what.as_str()];
                 if let Some(f) = &file {
                     a.extend(["--", f.as_str()]);
                 }
@@ -4412,8 +4437,8 @@ impl SuosStorm {
                     Err(e) => e.to_string(),
                 }
             } else {
-                match git::run(&root, &["diff", "HEAD", "--no-color", "--", &f.path], None) {
-                    Ok(s) if s.trim().is_empty() => match git::run(&root, &["diff", "--cached", "--no-color", "--", &f.path], None) {
+                match git::run(&root, &["diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv", "--", &f.path], None) {
+                    Ok(s) if s.trim().is_empty() => match git::run(&root, &["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--", &f.path], None) {
                         Ok(s) => s,
                         Err(e) => e,
                     },
@@ -4488,22 +4513,24 @@ impl SuosStorm {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let p = path.display().to_string();
+        let p = terminal::quote(&path.display().to_string());
         let cmd = match ext.as_str() {
-            "php" => format!("php \"{p}\""),
-            "js" | "mjs" | "cjs" => format!("node \"{p}\""),
-            "ts" => format!("npx --yes tsx \"{p}\""),
-            "py" => format!("python \"{p}\""),
+            "php" => format!("php {p}"),
+            "js" | "mjs" | "cjs" => format!("node {p}"),
+            "ts" => format!("npx --yes tsx {p}"),
+            "py" => format!("python {p}"),
             "rs" => "cargo run".to_string(),
-            "go" => format!("go run \"{p}\""),
-            "sh" => format!("bash \"{p}\""),
-            "bat" | "cmd" => format!("\"{p}\""),
-            "ps1" => format!("powershell -NoProfile -ExecutionPolicy Bypass -File \"{p}\""),
+            "go" => format!("go run {p}"),
+            "sh" => format!("bash {p}"),
+            "bat" | "cmd" => p,
+            "ps1" => format!("powershell -NoProfile -ExecutionPolicy Bypass -File {p}"),
             "html" | "htm" => {
                 if cfg!(windows) {
-                    format!("start \"\" \"{p}\"")
+                    format!("start \"\" {p}")
+                } else if cfg!(target_os = "macos") {
+                    format!("open {p}")
                 } else {
-                    format!("xdg-open \"{p}\"")
+                    format!("xdg-open {p}")
                 }
             }
             _ => {
@@ -4584,7 +4611,7 @@ impl SuosStorm {
         }
         let shell = if typed { self.term.shell.clone() } else { terminal::SHELLS[0].0.to_string() };
         self.term.feed = terminal::Feed::default();
-        match terminal::spawn_in(&shell, &cmd, &self.term.cwd, Self::repaint_fn(ctx)) {
+        match terminal::spawn_in(&shell, &cmd, &self.term.cwd, Self::repaint_fn(ctx), !typed) {
             Ok(j) => self.term.job = Some(j),
             Err(e) => self.term.lines.push((format!("Kon niet starten: {e}"), TLine::Err)),
         }
@@ -6721,7 +6748,12 @@ impl SuosStorm {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                if !self.git.checked_root {
+                if !self.project_trusted() {
+                    ui.label(RichText::new("Beperkte modus: git staat uit tot je dit project vertrouwt.").color(th().text_dim));
+                    if ui.button("Project vertrouwen").clicked() {
+                        self.trust_project(ui.ctx());
+                    }
+                } else if !self.git.checked_root {
                     ui.spinner();
                     ui.label(RichText::new("Git-status ophalen…").color(th().text_dim));
                 } else {
@@ -10719,16 +10751,7 @@ impl SuosStorm {
     fn frame(&mut self, ctx: &egui::Context) {
         self.poll();
         // Taalserver-instellingen volgen
-        if self.lsp.enabled != self.persist.lsp_enabled {
-            self.lsp.enabled = self.persist.lsp_enabled;
-            if !self.lsp.enabled {
-                self.lsp.shutdown_all();
-                self.lsp_comp = None;
-            }
-            for t in &mut self.tabs {
-                t.lsp_path = None;
-            }
-        }
+        self.sync_lsp_enabled();
         if self.lsp.overrides != self.persist.lsp_cmds {
             self.lsp.overrides = self.persist.lsp_cmds.clone();
         }
@@ -10789,6 +10812,7 @@ impl SuosStorm {
         }
 
         self.menu_ui(ctx);
+        self.trust_ui(ctx);
         self.status_ui(ctx);
         self.bottom_ui(ctx);
         self.project_ui(ctx);
@@ -11130,6 +11154,35 @@ mod tests {
 
     /// Claude Code-paneel met een nep-`claude`: selectie meesturen, Enter verstuurt,
     /// het antwoord verschijnt en een door "Claude" gewijzigd bestand wordt herladen.
+    /// Een onbekend project opent in beperkte modus: geen git, geen taalservers, geen Claude.
+    #[test]
+    fn untrusted_project_is_restricted() {
+        let mut h = Harness::new("vertrouwen");
+        let proj = h.dir.join("onbekend");
+        std::fs::create_dir_all(&proj).unwrap();
+        h.app.persist.lsp_enabled = true;
+        let ctx = h.ctx.clone();
+        h.app.open_project(proj.clone(), &ctx);
+        h.frames(2);
+        assert!(!h.app.project_trusted());
+        assert!(!h.app.lsp.enabled, "taalservers horen uit te staan");
+        assert!(h.app.git.status_rx.is_none() && !h.app.git.checked_root, "git hoort niet te draaien");
+        h.app.claude_send(&ctx, "hallo".into(), claude::Mode::Plan);
+        assert!(matches!(h.app.claude.chat.items.last(), Some(claude::Item::Error(e)) if e.contains("Beperkte modus")));
+        assert!(!h.app.claude.running());
+
+        h.app.persist.lsp_enabled = false;
+        h.app.trust_project(&ctx);
+        assert!(h.app.project_trusted());
+        assert!(trust::is_trusted(&h.app.persist.trusted_projects, &proj.join("sub")));
+        assert!(h.app.git.refreshed.is_some(), "na vertrouwen draait git");
+
+        // eerder geopende projecten worden eenmalig overgenomen
+        let persist = Persist { lsp_enabled: false, restore_session: false, recent_projects: vec![proj.clone()], ..Default::default() };
+        let app = SuosStorm::build(&h.ctx, persist);
+        assert!(app.persist.trust_migrated && trust::is_trusted(&app.persist.trusted_projects, &proj));
+    }
+
     #[test]
     fn claude_panel() {
         let mut h = Harness::new("claude");

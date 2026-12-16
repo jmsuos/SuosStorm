@@ -755,10 +755,19 @@ impl SuosStorm {
                         ui.label("Database");
                         ui.add(egui::TextEdit::singleline(&mut e.cfg.database).desired_width(260.0).hint_text("(optioneel)"));
                         ui.end_row();
-                        if e.cfg.driver == Driver::MySql {
+                        if e.cfg.driver != Driver::Sqlite {
                             ui.label("");
                             ui.checkbox(&mut e.cfg.tls, "Versleutelde verbinding (TLS)");
                             ui.end_row();
+                            if !e.cfg.tls && !db::is_local_host(&e.cfg.host) {
+                                ui.label("");
+                                ui.label(
+                                    RichText::new("⚠ Zonder TLS gaan wachtwoord en gegevens onversleuteld over het netwerk.")
+                                        .color(th().warn)
+                                        .small(),
+                                );
+                                ui.end_row();
+                            }
                         }
                     }
                 });

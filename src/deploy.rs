@@ -177,8 +177,21 @@ fn sftp_quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// Een regeleinde in een (map)naam zou in het batchscript een nieuwe sftp-opdracht
+/// beginnen, bijv. `!opdracht` (lokaal uitvoeren). Zulke namen weigeren we.
+fn sftp_name_ok(s: &str) -> Result<(), String> {
+    if s.chars().any(|c| c.is_control()) {
+        return Err(format!("Naam met een regeleinde of stuurteken kan niet via SFTP: {:?}", s));
+    }
+    Ok(())
+}
+
 /// Batchscript voor `sftp -b -`: mappen aanmaken (fouten negeren met `-`) en uploaden.
-pub fn sftp_batch(pairs: &[(PathBuf, String)]) -> String {
+pub fn sftp_batch(pairs: &[(PathBuf, String)]) -> Result<String, String> {
+    for (l, r) in pairs {
+        sftp_name_ok(&l.to_string_lossy())?;
+        sftp_name_ok(r)?;
+    }
     let mut dirs: Vec<String> = Vec::new();
     for (_, r) in pairs {
         for d in parents(r) {
@@ -194,7 +207,7 @@ pub fn sftp_batch(pairs: &[(PathBuf, String)]) -> String {
     for (l, r) in pairs {
         s.push_str(&format!("put {} {}\n", sftp_quote(&l.to_string_lossy()), sftp_quote(r)));
     }
-    s
+    Ok(s)
 }
 
 fn quiet(c: &mut Command) {
@@ -284,7 +297,7 @@ pub fn upload(t: &Target, password: &str, pairs: &[(PathBuf, String)]) -> Result
             if t.host.trim().is_empty() {
                 return Err("Geen host ingesteld.".into());
             }
-            run_with_input(sftp_cmd(t), &sftp_batch(pairs))?;
+            run_with_input(sftp_cmd(t), &sftp_batch(pairs)?)?;
             Ok(pairs.iter().map(|p| p.1.clone()).collect())
         }
         Protocol::Ftp | Protocol::Ftps => {
@@ -311,6 +324,8 @@ pub fn download(t: &Target, password: &str, remote: &str, local: &Path) -> Resul
     match t.protocol {
         Protocol::Local => std::fs::copy(remote, local).map(|_| ()).map_err(|e| e.to_string()),
         Protocol::Sftp => {
+            sftp_name_ok(remote)?;
+            sftp_name_ok(&local.to_string_lossy())?;
             let batch = format!("get {} {}\n", sftp_quote(remote), sftp_quote(&local.to_string_lossy()));
             run_with_input(sftp_cmd(t), &batch).map(|_| ())
         }
@@ -333,6 +348,7 @@ pub fn test(t: &Target, password: &str) -> Result<String, String> {
             }
         }
         Protocol::Sftp => {
+            sftp_name_ok(&t.remote_root)?;
             let out = run_with_input(sftp_cmd(t), &format!("cd {}\npwd\n", sftp_quote(&t.remote_root)))?;
             Ok(out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Verbonden").trim().to_string())
         }
@@ -359,7 +375,8 @@ pub struct Script {
 impl Script {
     /// De opdracht om het script te starten.
     pub fn command(&self) -> String {
-        let n = if self.name.contains([' ', '&', '|', '<', '>', '^', '"']) { format!("\"{}\"", self.name) } else { self.name.clone() };
+        let safe = !self.name.is_empty() && self.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.' | '/'));
+        let n = if safe { self.name.clone() } else { crate::terminal::quote(&self.name) };
         match self.tool {
             "composer" => format!("composer run-script {n}"),
             "yarn" => format!("yarn {n}"),
@@ -513,7 +530,9 @@ mod tests {
             (PathBuf::from("/p/a/b.php"), "/www/a/b.php".to_string()),
             (PathBuf::from("/p/a/c d.php"), "/www/a/c d.php".to_string()),
         ];
-        assert_eq!(sftp_batch(&pairs), "-mkdir \"/www\"\n-mkdir \"/www/a\"\nput \"/p/a/b.php\" \"/www/a/b.php\"\nput \"/p/a/c d.php\" \"/www/a/c d.php\"\n");
+        let bad = vec![(PathBuf::from("/p/x"), "/www/a\n!id\n".to_string())];
+        assert!(sftp_batch(&bad).is_err());
+        assert_eq!(sftp_batch(&pairs).unwrap(), "-mkdir \"/www\"\n-mkdir \"/www/a\"\nput \"/p/a/b.php\" \"/www/a/b.php\"\nput \"/p/a/c d.php\" \"/www/a/c d.php\"\n");
         assert_eq!(parents("/a/b/c.txt"), vec!["/a", "/a/b"]);
         assert_eq!(parents("rel/x.txt"), vec!["rel"]);
     }

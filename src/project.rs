@@ -388,6 +388,14 @@ pub fn replace_in_files(files: &[PathBuf], m: &Matcher, rep: &str) -> (usize, us
     (nf, nr)
 }
 
+/// Pad op een andere computer (`\\server\share`, `//server/share`)? Windows maakt daar
+/// vanzelf verbinding mee en stuurt je inlog-hash (NTLM) mee. Links en verwijzingen uit
+/// bestanden (Markdown, SVG, source maps) mogen daarom niet naar zo'n pad wijzen.
+pub fn is_network_path(p: &std::path::Path) -> bool {
+    let s = p.to_string_lossy();
+    s.starts_with(r"\\") || s.starts_with("//") || s.starts_with(r"/\") || s.starts_with(r"\/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -54,6 +54,11 @@ pub struct ConnCfg {
     pub tls: bool,
 }
 
+/// Draait de database op deze computer (dan is TLS niet nodig)?
+pub fn is_local_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    h.is_empty() || h.eq_ignore_ascii_case("localhost") || h == "::1" || h.starts_with("127.")
+}
 impl ConnCfg {
     pub fn new(driver: Driver) -> Self {
         ConnCfg {
@@ -268,7 +273,7 @@ mod sqlite {
                 let n = stmt.execute([]).map_err(|e| e.to_string())?;
                 return Ok(QueryResult { affected: Some(n as u64), ..Default::default() });
             }
-            let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let columns: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
             let mut rows = Vec::new();
             let mut truncated = false;
             let mut q = stmt.query([]).map_err(|e| e.to_string())?;
@@ -453,14 +458,27 @@ mod pg {
         if !cfg.database.trim().is_empty() {
             c.dbname(cfg.database.trim());
         }
-        let client = c.connect(postgres::NoTls).map_err(|e| {
-            let s = e.to_string();
-            if s.contains("SSL") || s.contains("ssl") {
-                format!("{s} (versleutelde PostgreSQL-verbindingen worden nog niet ondersteund)")
-            } else {
-                s
-            }
-        })?;
+        let client = if cfg.tls {
+            // TLS verplicht, certificaat gecontroleerd tegen de Mozilla-rootcertificaten
+            c.ssl_mode(postgres::config::SslMode::Require);
+            let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+            let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            c.connect(tokio_postgres_rustls::MakeRustlsConnect::new(tls)).map_err(|e| e.to_string())?
+        } else {
+            c.ssl_mode(postgres::config::SslMode::Disable);
+            c.connect(postgres::NoTls).map_err(|e| {
+                let s = e.to_string();
+                if s.contains("SSL") || s.contains("ssl") {
+                    format!("{s} (zet 'Versleutelde verbinding (TLS)' aan)")
+                } else {
+                    s
+                }
+            })?
+        };
         Ok(Box::new(Pg(client)))
     }
 
