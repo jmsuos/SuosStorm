@@ -1,7 +1,7 @@
 # SuosStorm
 
-Een lichtgewicht, native code-IDE voor Windows, geschreven in Rust en geïnspireerd op PhpStorm.
-Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL via [egui](https://github.com/emilk/egui).
+Een lichtgewicht, native code-IDE voor Windows, macOS en Linux (Ubuntu/Mint), geschreven in Rust en geïnspireerd op PhpStorm.
+Eén programma: geen Java, geen Electron en geen webview. De app rendert met OpenGL via [egui](https://github.com/emilk/egui).
 
 <p align="center"><img src="assets/SuosStorm_full.png" alt="SuosStorm" width="480"></p>
 
@@ -40,7 +40,21 @@ Eén `.exe`: geen Java, geen Electron en geen webview. De app rendert met OpenGL
 | **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
 | **Thema's** | *Vice City* (standaard, Miami Vice / GTA VI: neonroze, zonsondergang, synthwave-welkomstscherm met palmbomen), *Neon Nacht* (cyberpunk), *Ocean Drive* (licht) en *Darcula* (klassiek). Kiezen via *Instellingen*, *Beeld → Thema*, `Ctrl+Alt+T` of `suosstorm.exe --thema neon`. |
-| **Overig** | Slepen en neerzetten van mappen/bestanden, `suosstorm.exe <map>` vanaf de opdrachtregel, zoomen met Ctrl+scrollwiel. Gebruikt JetBrains Mono als die geïnstalleerd is, anders Consolas. |
+| **Overig** | Slepen en neerzetten van mappen/bestanden, `suosstorm.exe <map>` vanaf de opdrachtregel, `--version`, zoomen met Ctrl+scrollwiel. Gebruikt JetBrains Mono als die geïnstalleerd is, anders Consolas (Windows), Menlo (macOS) of Ubuntu Mono/DejaVu Sans Mono (Linux). |
+
+## Installeren
+
+Download de nieuwste versie bij [Releases](https://github.com/jmsuos/SuosStorm/releases):
+
+| Systeem | Bestand |
+|---|---|
+| Windows (installatie) | `SuosStorm-Setup-<versie>.exe`: installeert per gebruiker zonder beheerdersrechten, met Startmenu, optioneel een bureaubladicoon en *Openen met SuosStorm* in de Verkenner |
+| Windows (portable) | `SuosStorm-<versie>-portable.exe`: één bestand, overal te starten |
+| macOS 11+ (Apple silicon en Intel) | `SuosStorm-<versie>-macos.dmg`: open hem en sleep SuosStorm naar *Programma's*. De app is niet door Apple genotariseerd: open hem de eerste keer met rechtsklik → *Open* |
+| Ubuntu 22.04+ / Linux Mint 21+ | `suosstorm_<versie>_amd64.deb` (of `_arm64.deb`): `sudo apt install ./suosstorm_<versie>_amd64.deb` |
+| Linux zonder pakket | `suosstorm-<versie>-linux.tar.gz`: uitpakken en `./install.sh` (in `~/.local/bin`, zonder root) |
+
+**Bijwerken** gaat vanuit de app: SuosStorm kijkt eens per dag of er een nieuwe versie is (uit te zetten in *Instellingen*) en toont dan rechtsonder in de statusbalk ⬆. Via *Help → Controleren op updates…* kan het ook direct. De update wordt gedownload, gecontroleerd tegen `SHA256SUMS` (en, als de release ondertekend is, tegen `SHA256SUMS.sig`), op dezelfde manier geïnstalleerd als de huidige versie (setup, portable, .deb via `pkexec`, programma of app) en SuosStorm start opnieuw met hetzelfde project.
 
 ## Bouwen op Windows
 
@@ -88,9 +102,30 @@ xdebug.start_with_request=trigger
 
 Het logo (`assets/SuosStorm_full.png`) staat op het welkomstscherm en in *Over SuosStorm*, het icoon (`assets/SuosStorm_icon.png`) als icoon van de `.exe`. Op kleine formaten (taakbalk, titelbalk, menubalk, ≤ 40 px) wordt een uitsnede van het gezicht gebruikt, omdat het volledige logo daar onleesbaar is. Toont Windows na het bijwerken nog het oude icoon, ververs dan de icooncache met `ie4uinit.exe -show` of maak een vastgezette taakbalk-snelkoppeling opnieuw aan. `build.rs` schaalt beide afbeeldingen bij het bouwen; vervang de bestanden en bouw opnieuw om de huisstijl aan te passen.
 
-### Automatisch bouwen via GitHub
+### Bouwen op macOS en Linux
 
-Zet de map in een GitHub-repository. De workflow `.github/workflows/build-windows.yml` bouwt bij elke push een `suosstorm.exe` en zet die als download klaar bij de workflow-run (*Actions → run → Artifacts*).
+Met Rust geïnstalleerd werkt `cargo build --release` ook op macOS en Linux. De pakketten maak je met `installer/macos/build-app.sh` (universele `.app`, `.dmg` en `.zip`) en `installer/linux/build-linux.sh` (programma's voor amd64 en arm64 en `.deb`-pakketten; voor arm64 is `gcc-aarch64-linux-gnu` nodig).
+
+### Releases via de pipeline
+
+De workflow `.github/workflows/build.yml` draait bij elke push naar `main`, bij elke pull request en bij versietags:
+
+1. **version**: de versie komt uit het bestand `VERSION` (`1.0.0-dev.<run>`), of uit de tag (`v1.0.1` → `1.0.1`).
+2. **linux**, **windows**, **macos**: tests en builds per systeem, met een rooktest: het .deb-pakket installeren, starten en verwijderen; de Windows-setup stil installeren, herinstalleren en verwijderen; de macOS-app starten en de `.dmg` koppelen.
+3. **release**: verzamelt alle bestanden, maakt `SHA256SUMS` en ondertekent die met het geheim `UPDATE_SIGNING_KEY` (Ed25519) als dat er is. Bij een tag `v*` maakt hij de GitHub-release met alle downloads.
+
+Een release maken:
+
+```bat
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+of maak op GitHub een release aan met een nieuwe tag `v…`. Bij elke andere run staan de builds als download bij de run (*Actions → run → Artifacts*).
+
+**Ondertekenen** (optioneel, aanbevolen): maak een sleutelpaar met `openssl genpkey -algorithm ed25519 -out release.pem` en `openssl pkey -in release.pem -pubout`. Zet de privésleutel als geheim `UPDATE_SIGNING_KEY` in de repository en de publieke sleutel in `installer/signing-keys.pem`. Vanaf die versie installeert de updater alleen nog ondertekende releases.
+
+**Let op:** de updater haalt releases op zonder in te loggen. Bij een privérepository ziet hij daarom geen releases; bijwerken vanuit de app werkt dan pas als de repository (of een aparte repository voor de releases) openbaar is.
 
 ## Sneltoetsen (PhpStorm-stijl)
 
@@ -165,6 +200,8 @@ src/
   testrun.rs    testframework herkennen, JUnit-XML en cargo-uitvoer lezen
   theme.rs      thema's (alle kleuren) en contrastcontrole
   deco.rs       decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
+  update.rs     bijwerken via GitHub Releases: controleren, downloaden, SHA256SUMS en handtekening, vervangen
+  updates.rs    UI: venster *Bijwerken* en de ⬆ in de statusbalk
   media.rs      afbeeldingen decoderen en SVG tekenen (image, resvg)
   markdown.rs   Markdown-parser voor het voorbeeld
   viewer.rs     UI: afbeeldingsviewer en voorbeeld naast de editor
@@ -174,7 +211,8 @@ src/
   emmet.rs      Emmet-afkortingen voor HTML en CSS
   templates.rs  UI: uitklappen met Tab, invulplekken, venster *Live templates*
   keymap.rs     eigen sneltoetsen en het venster *Sneltoetsen aanpassen*
-build.rs        huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maakt het .ico
+installer/      Windows-setup (Inno Setup), macOS-app, Linux-pakketten, ondertekensleutels
+build.rs        versie (VERSION / SUOS_VERSION) en huisstijl: schaalt assets/SuosStorm_icon.png en _full.png en maakt het .ico
 ```
 
 ## Wat (nog) niet

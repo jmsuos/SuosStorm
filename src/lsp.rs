@@ -1832,6 +1832,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // Windows-paden
     fn uris() {
         let p = Path::new(r"C:\Users\Jo dy\proj\a#b.php");
         let u = path_to_uri(p);
@@ -2027,6 +2028,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // Windows-paden
     fn workspace_edits() {
         let v = json!({"documentChanges": [
             {"textDocument": {"uri": "file:///c%3A/p/a.php", "version": 3},
@@ -2066,6 +2068,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)] // Windows-paden
     fn parse_results() {
         let res = json!({"isIncomplete": true, "items": [
             {"label": "strlen", "kind": 3, "insertTextFormat": 2,
