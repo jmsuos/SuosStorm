@@ -2622,7 +2622,10 @@ impl SuosStorm {
             }
             Action::Settings => self.dialog = Some(Dialog::Settings),
             Action::Shortcuts => self.dialog = Some(Dialog::Shortcuts),
-            Action::About => self.dialog = Some(Dialog::About),
+            Action::About => {
+                self.dialog = Some(Dialog::About);
+                self.about_check(ctx);
+            }
             Action::GotoDefinition => {
                 if let Some(t) = self.tabs.get(self.active) {
                     let c = get_sel(ctx, t.editor_id()).map(|s| s.1).unwrap_or(t.sel.1);
@@ -10426,21 +10429,10 @@ impl SuosStorm {
                 });
             }
             Dialog::About => {
-                let logo = self.brand.logo.clone();
                 win("Over SuosStorm").show(ctx, |ui| {
-                    match &logo {
-                        Some(t) => {
-                            let ts = t.size_vec2();
-                            ui.add(egui::Image::new(t).fit_to_exact_size(vec2(320.0, 320.0 * ts.y / ts.x)));
-                        }
-                        None => {
-                            ui.label(RichText::new("SuosStorm").size(22.0).strong().color(th().heading));
-                        }
-                    }
-                    ui.label(format!("Versie {}", VERSION));
-                    ui.add_space(4.0);
-                    ui.label("Een lichtgewicht, native code-IDE geschreven in Rust (egui).");
-                    ui.label(RichText::new("Geïnspireerd op PhpStorm.").color(th().text_dim));
+                    self.about_ui(ui, ctx);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Een lichtgewicht, native code-IDE geschreven in Rust (egui), geïnspireerd op PhpStorm.").small().color(th().text_dim));
                     ui.add_space(8.0);
                     if ui.button("Sluiten").clicked() {
                         keep = false;
@@ -10749,7 +10741,7 @@ impl SuosStorm {
         self.handle_lsp(ctx);
         self.update_doc_highlight(ctx);
         self.poll_git(ctx);
-        self.poll_updates();
+        self.poll_updates(ctx);
         self.update_typos(ctx);
         self.poll_db();
         self.poll_deploy(ctx);
