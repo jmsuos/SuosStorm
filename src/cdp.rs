@@ -98,7 +98,7 @@ pub fn free_port() -> u16 {
 }
 
 pub fn node_debug_command(node: &str, file: &Path, port: u16) -> String {
-    format!("{node} --inspect-brk=127.0.0.1:{port} \"{}\"", file.display())
+    format!("{node} --inspect-brk=127.0.0.1:{port} {}", crate::terminal::quote(&file.display().to_string()))
 }
 
 /// Eenvoudige HTTP GET (zonder extra crates) voor `/json/list`.
@@ -161,10 +161,44 @@ pub fn find_browser() -> Option<PathBuf> {
     }
 }
 
+/// Eigen browserprofiel, alleen voor deze gebruiker. Op Linux is /tmp gedeeld: daar
+/// zou een andere gebruiker de map vooraf kunnen aanmaken en cookies meelezen, dus
+/// gebruiken we ~/.cache en eisen we rechten 0700.
+fn browser_profile_dir() -> Result<PathBuf, String> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let base = std::env::temp_dir();
+    let profile = base.join("suosstorm-browser");
+    std::fs::create_dir_all(&profile).map_err(|e| format!("{}: {e}", profile.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(&profile).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{} is een snelkoppeling; browserprofiel niet gebruikt", profile.display()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // /proc/self is van de gebruiker van dit proces
+            if let Ok(me) = std::fs::metadata("/proc/self") {
+                if meta.uid() != me.uid() {
+                    return Err(format!("{} is van een andere gebruiker; browserprofiel niet gebruikt", profile.display()));
+                }
+            }
+        }
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    }
+    Ok(profile)
+}
+
 /// Start de browser met een eigen profiel en de debugpoort open.
 pub fn launch_browser(exe: &Path, port: u16, url: &str) -> Result<std::process::Child, String> {
-    let profile = std::env::temp_dir().join("suosstorm-browser");
-    let _ = std::fs::create_dir_all(&profile);
+    let profile = browser_profile_dir()?;
     std::process::Command::new(exe)
         .arg(format!("--remote-debugging-port={port}"))
         .arg(format!("--user-data-dir={}", profile.display()))

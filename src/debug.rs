@@ -75,6 +75,13 @@ fn unescape(s: &str) -> String {
     out
 }
 
+/// Diepste nesting die `parse_xml` accepteert; dieper zou bij het opruimen en
+/// doorlopen (recursief) de stack kunnen laten overlopen.
+const MAX_XML_DEPTH: usize = 256;
+
+/// Grootste DBGp-pakket dat we aannemen (Xdebug stuurt hooguit enkele MB's).
+const MAX_PACKET: usize = 64 << 20;
+
 /// Eenvoudige XML-parser, genoeg voor DBGp-antwoorden.
 pub fn parse_xml(s: &str) -> Option<Xml> {
     let b = s.as_bytes();
@@ -116,6 +123,9 @@ pub fn parse_xml(s: &str) -> Option<Xml> {
                         return None;
                     }
                     if b[j] == b'>' {
+                        if stack.len() >= MAX_XML_DEPTH {
+                            return None;
+                        }
                         stack.push(el);
                         i = j + 1;
                         break;
@@ -977,9 +987,23 @@ fn read_packets(mut s: TcpStream, id: u64, tx: Sender<Incoming>, rp: Repaint) {
     loop {
         // volledige pakketten uit de buffer halen
         loop {
-            let Some(z) = buf.iter().position(|&b| b == 0) else { break };
+            let Some(z) = buf.iter().position(|&b| b == 0) else {
+                // een lengte is hooguit een paar cijfers: zonder \0 is dit geen DBGp
+                if buf.len() > 64 {
+                    let _ = tx.send(Incoming::Closed(id));
+                    rp();
+                    return;
+                }
+                break;
+            };
             let len: usize = match std::str::from_utf8(&buf[..z]).ok().and_then(|t| t.trim().parse().ok()) {
-                Some(l) => l,
+                Some(l) if l <= MAX_PACKET => l,
+                Some(_) => {
+                    // onzinnige lengte: verbinding sluiten in plaats van eindeloos bufferen
+                    let _ = tx.send(Incoming::Closed(id));
+                    rp();
+                    return;
+                }
                 None => {
                     buf.drain(..=z);
                     continue;
@@ -1019,6 +1043,29 @@ pub fn php_debug_command(php: &str, file: &Path, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Een vijandige lengte of diepe nesting sluit de verbinding in plaats van te crashen.
+    #[test]
+    fn hostile_packets() {
+        for payload in [b"18446744073709551615\0".to_vec(), b"999999999999\0<x/>\0".to_vec(), vec![b'1'; 200]] {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = l.local_addr().unwrap();
+            let mut c = TcpStream::connect(addr).unwrap();
+            let (s, _) = l.accept().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let h = thread::spawn(move || read_packets(s, 1, tx, Arc::new(|| {})));
+            c.write_all(&payload).unwrap();
+            match rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(Incoming::Closed(1)) => {}
+                _ => panic!("verbinding niet gesloten"),
+            }
+            drop(c);
+            h.join().unwrap();
+        }
+        let deep = "<a>".repeat(100_000) + &"</a>".repeat(100_000);
+        assert!(parse_xml(&deep).is_none());
+        assert!(parse_xml(&("<a>".repeat(10) + &"</a>".repeat(10))).is_some());
+    }
 
     #[test]
     fn xml() {

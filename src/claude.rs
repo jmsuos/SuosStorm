@@ -287,6 +287,8 @@ impl Run {
 /// Start een beurt met het gegeven programma.
 pub fn start(program: &Path, r: &Request, repaint: Repaint) -> std::io::Result<Run> {
     let mut c = Command::new(program);
+    // `claude.cmd` van npm roept `node` aan: niet eerst in de projectmap zoeken
+    c.env("NoDefaultCurrentDirectoryInExePath", "1");
     c.args(args(r));
     // Niet als geneste sessie zien als SuosStorm zelf vanuit Claude Code is gestart.
     c.env_remove("CLAUDECODE");

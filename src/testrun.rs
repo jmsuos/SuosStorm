@@ -54,27 +54,28 @@ pub fn detect(root: &Path) -> Option<Kind> {
 /// Opdracht voor de terminal (cmd). `junit` = pad voor het XML-rapport.
 /// `filter` = alleen tests waarvan de naam hierop past (leeg = alle).
 pub fn command(kind: Kind, root: &Path, junit: &Path, filter: &str) -> String {
-    let j = junit.display();
+    let j = crate::terminal::quote(&junit.display().to_string());
     let f = filter.trim();
+    let q = crate::terminal::quote(f);
     match kind {
         Kind::PhpUnit => {
             let bin = if root.join("vendor/bin/phpunit").exists() { "php vendor/bin/phpunit" } else { "phpunit" };
-            let flt = if f.is_empty() { String::new() } else { format!(" --filter \"{f}\"") };
-            format!("{bin} --colors=always --log-junit \"{j}\"{flt}")
+            let flt = if f.is_empty() { String::new() } else { format!(" --filter {q}") };
+            format!("{bin} --colors=always --log-junit {j}{flt}")
         }
         Kind::Pytest => {
-            let flt = if f.is_empty() { String::new() } else { format!(" -k \"{f}\"") };
-            format!("python -m pytest --color=yes --junitxml=\"{j}\"{flt}")
+            let flt = if f.is_empty() { String::new() } else { format!(" -k {q}") };
+            format!("python -m pytest --color=yes --junitxml={j}{flt}")
         }
         Kind::Vitest => {
-            let flt = if f.is_empty() { String::new() } else { format!(" -t \"{f}\"") };
-            format!("npx vitest run --reporter=default --reporter=junit --outputFile=\"{j}\"{flt}")
+            let flt = if f.is_empty() { String::new() } else { format!(" -t {q}") };
+            format!("npx vitest run --reporter=default --reporter=junit --outputFile={j}{flt}")
         }
         Kind::Cargo => {
             if f.is_empty() {
                 "cargo test".into()
             } else {
-                format!("cargo test \"{f}\"")
+                format!("cargo test {q}")
             }
         }
         Kind::Npm => "npm test".into(),

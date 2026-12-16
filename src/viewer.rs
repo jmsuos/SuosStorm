@@ -407,7 +407,11 @@ impl SuosStorm {
             return;
         }
         let file = url.split('#').next().unwrap_or("").replace("%20", " ");
-        if file.is_empty() {
+        if file.is_empty() || file.contains("://") {
+            return;
+        }
+        if crate::project::is_network_path(Path::new(&file)) {
+            self.set_status(format!("Link naar een netwerkpad niet geopend: {file}"), true);
             return;
         }
         let p = match dir {
@@ -577,7 +581,8 @@ impl MdRender<'_> {
     /// Lokale afbeelding tonen; een afbeelding van het web als link.
     fn image(&mut self, ui: &mut egui::Ui, sp: &Span) {
         let url = sp.link.clone().unwrap_or_default();
-        let local = !url.contains("://") && !url.is_empty();
+        // geen netwerkpaden (\\server\share): Windows zou er je inlog-hash heen sturen
+        let local = !url.contains("://") && !url.is_empty() && !crate::project::is_network_path(Path::new(&url));
         let path = self.dir.map(|d| d.join(url.split(['?', '#']).next().unwrap_or("").replace("%20", " ")));
         let tex = match path.filter(|_| local) {
             Some(p) => {
