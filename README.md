@@ -38,6 +38,7 @@ Eén programma: geen Java, geen Electron en geen webview. De app rendert met Ope
 | **Live templates en Emmet** | Typ een afkorting en druk op `Tab`: `fore`, `forek`, `pubf`, `con`, `try` (PHP), `log`, `fn`, `for`, `fof` (JavaScript/TypeScript), `def`, `main` (Python), `test`, `pln` (Rust). `Tab` springt daarna langs de invulplekken; een plek die vaker voorkomt (zoals `i` in `for`) vul je in één keer in. `Ctrl+J` toont de templates voor de taal; ze staan ook in de aanvullijst. Eigen templates maak je in *Bestand → Live templates…*. In HTML (en in PHP-bestanden buiten `<?php ?>`) klapt `Tab` Emmet-afkortingen uit, zoals `!`, `ul>li.item$*3`, `a[href=/]{Home}` of `(dt+dd)*2`; in CSS onder meer `m10-20`, `w100p`, `df`, `posa`, `jcsb` en `c#f`. |
 | **Sneltoetsen aanpassen** | *Bestand → Sneltoetsen aanpassen…* (of de knop in *Instellingen*): per actie een andere toets kiezen, weghalen of terugzetten. Dubbel gebruikte toetsen worden gemeld; de oude toets van een aangepaste actie doet niets meer. Menu's, *Overal zoeken* en `F1` tonen de eigen toetsen. |
 | **Database** | Paneel *Database* (`Alt+8`): verbindingen met MySQL/MariaDB (optioneel via TLS), PostgreSQL en SQLite, met hun tabellen, views en kolommen (type, `not null`, primaire sleutel). In een `.sql`-bestand kies je de verbinding in de balk boven de editor; `Ctrl+Enter` voert de opdracht onder de cursor uit, of alle opdrachten in de selectie na elkaar. Het resultaat staat als tabel in het paneel (eerste 1000 rijen, `NULL` apart gemarkeerd): cel aanklikken en `Ctrl+C`, kopiëren als tab-gescheiden tekst of opslaan als CSV. Dubbelklik op een tabel toont de inhoud. Aanvullen kent de tabel- en kolomnamen. Wachtwoorden worden niet opgeslagen: SuosStorm vraagt ze één keer per sessie. PostgreSQL werkt (nog) zonder TLS. |
+| **Deployment** | Paneel *Deployment* (`Alt+9`). **Servers**: uploaden via SFTP (OpenSSH `sftp`, inloggen met je SSH-sleutel of ssh-agent), FTP/FTPS (via `curl`; wachtwoord alleen in het geheugen) of naar een lokale/gedeelde map. Per server stel je de map op de server, de map in het project en uitsluitpatronen in (standaard `.git`, `node_modules`, `.env`). Upload het hele project, een map of bestand via het rechtsklikmenu in de projectboom (*Uploaden naar …* / *Downloaden van …*), het actieve bestand met `Ctrl+Alt+Shift+U`, of automatisch bij opslaan. **Scripts**: de scripts uit `package.json` (npm, pnpm, yarn of bun, aan de hand van het lockbestand) en `composer.json`, plus `install`/`update`, starten in de terminal. **Docker**: containers (ook per compose-project) met starten, stoppen, herstarten, logs en `docker exec`, en `docker compose up/down/build/logs` als er een compose-bestand is. |
 | **Spellingcontrole** | Typfouten in commentaar, strings en tekstbestanden (Markdown, platte tekst) krijgen een groene golflijn, zoals in PhpStorm. Woorden in code (`getUserName`) worden in delen nagekeken; URL's, paden, e-mailadressen, afkortingen in hoofdletters en woorden met cijfers worden overgeslagen. `Alt+Enter` op een typfout geeft suggesties en *Toevoegen aan het woordenboek*. Gebruikt de spellingcontrole van het systeem: op Windows de ingebouwde controle (Nederlands en Engels, als die talen geïnstalleerd zijn), op macOS die van macOS, op Linux `hunspell` (`sudo apt install hunspell hunspell-nl hunspell-en-us`). Aan/uit en je eigen woorden staan in *Instellingen*. |
 | **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
@@ -178,6 +179,7 @@ of maak op GitHub een release aan met een nieuwe tag `v…`. Bij elke andere run
 | Tests uitvoeren | `Ctrl+Shift+F10` |
 | HTTP-verzoek uitvoeren (in .http) | `Ctrl+Enter` |
 | SQL uitvoeren (in .sql) / databasepaneel | `Ctrl+Enter` / `Alt+8` |
+| Deployment-paneel / bestand uploaden | `Alt+9` / `Ctrl+Alt+Shift+U` |
 | Instellingen | `Ctrl+Alt+S` |
 | Alle sneltoetsen | `F1` |
 
@@ -205,6 +207,8 @@ src/
   deco.rs       decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
   db.rs         databaseverbindingen (SQLite, MySQL/MariaDB, PostgreSQL) op een eigen draad, SQL splitsen, CSV
   dbui.rs       UI: paneel Database, verbindingsvenster, balk boven .sql-bestanden
+  deploy.rs     deployment: SFTP/FTP/map-uploads, npm/Composer-scripts, docker ps
+  deployui.rs   UI: paneel Deployment (servers, scripts, Docker), servervenster
   spell.rs      spellingcontrole: woorden uit commentaar/strings, systeemcontrole per platform
   spellui.rs    UI: typfouten zoeken, golflijn, Alt+Enter-suggesties
   update.rs     bijwerken via GitHub Releases: controleren, downloaden, SHA256SUMS en handtekening, vervangen

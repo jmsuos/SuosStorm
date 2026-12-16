@@ -7,6 +7,8 @@ mod cursors;
 mod db;
 mod dbui;
 mod deco;
+mod deploy;
+mod deployui;
 mod debug;
 mod edit;
 mod editorconfig;
@@ -187,6 +189,8 @@ struct Persist {
     db_conns: Vec<db::ConnCfg>,
     /// verbinding voor .sql-bestanden
     db_active: Option<String>,
+    /// deployment-servers per projectmap
+    deploy: HashMap<String, Vec<deploy::Target>>,
     /// laatste controle op updates (Unix-seconden)
     update_checked: u64,
 }
@@ -231,6 +235,7 @@ impl Default for Persist {
             spell_words: Vec::new(),
             db_conns: Vec::new(),
             db_active: None,
+            deploy: HashMap::new(),
             update_checked: 0,
         }
     }
@@ -339,6 +344,8 @@ enum Action {
     ToggleTests,
     ToggleDatabase,
     RunSql,
+    ToggleDeploy,
+    UploadFile,
     CompareWithFile,
     ExtractVariable,
     AddNextOccurrence,
@@ -373,7 +380,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
-    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests, Action::ToggleDatabase, Action::RunSql,
+    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests, Action::ToggleDatabase, Action::RunSql, Action::ToggleDeploy, Action::UploadFile,
     Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
     Action::AddNextOccurrence, Action::RemoveOccurrence, Action::SelectAllOccurrences,
     Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap, Action::CheckUpdates,
@@ -475,6 +482,8 @@ impl Action {
             Action::ToggleTests => "Testresultaten",
             Action::ToggleDatabase => "Database",
             Action::RunSql => "SQL uitvoeren",
+            Action::ToggleDeploy => "Deployment (servers, scripts, Docker)",
+            Action::UploadFile => "Bestand uploaden naar server",
             Action::CompareWithFile => "Vergelijken met bestand…",
             Action::ExtractVariable => "Variabele extraheren",
             Action::AddNextOccurrence => "Volgende voorkomen erbij selecteren",
@@ -530,6 +539,8 @@ impl Action {
             Action::ToggleProblems => "Alt+6",
             Action::ToggleDatabase => "Alt+8",
             Action::RunSql => "Ctrl+Enter",
+            Action::ToggleDeploy => "Alt+9",
+            Action::UploadFile => "Ctrl+Alt+Shift+U",
             Action::ToggleGit => "Alt+0",
             Action::GitCommit => "Ctrl+K",
             Action::GitPush => "Ctrl+Shift+K",
@@ -850,6 +861,7 @@ enum Bottom {
     Http,
     Tests,
     Database,
+    Deploy,
 }
 
 /// Laatste HTTP-verzoek en antwoord.
@@ -1130,6 +1142,9 @@ enum TreeAct {
     CopyPath(PathBuf),
     Reveal(PathBuf),
     TermHere(PathBuf),
+    /// (server, pad)
+    Upload(String, PathBuf),
+    Download(String, PathBuf),
 }
 
 struct SuosStorm {
@@ -1205,6 +1220,8 @@ struct SuosStorm {
     speller: Option<spell::Speller>,
     /// databasevenster
     db: dbui::DbState,
+    /// paneel Deployment
+    deploy: deployui::DeployState,
     /// laatste controle op wijzigingen van buitenaf
     disk_checked: Instant,
     window_focused: bool,
@@ -1800,6 +1817,7 @@ impl SuosStorm {
             upd: Default::default(),
             speller: None,
             db: Default::default(),
+            deploy: Default::default(),
             disk_checked: Instant::now(),
             window_focused: true,
             shift_down: false,
@@ -2136,6 +2154,7 @@ impl SuosStorm {
                 }
                 push_recent(&mut self.persist.recent_files, &path, 40);
                 self.set_status(format!("Opgeslagen: {}", path.display()), false);
+                self.deploy.saved.push(path.clone());
                 self.lsp_sync(Some(idx));
                 self.lsp.did_save(&path);
                 self.git.refreshed = None; // status snel opnieuw ophalen
@@ -2384,6 +2403,8 @@ impl SuosStorm {
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
             Action::ToggleDatabase => self.toggle_bottom(Bottom::Database),
             Action::RunSql => self.run_sql(ctx),
+            Action::ToggleDeploy => self.toggle_bottom(Bottom::Deploy),
+            Action::UploadFile => self.upload_current(ctx),
             Action::CompareWithFile => {
                 if let (Some(t), Some(mut d)) = (self.tabs.get(self.active), self.file_dialog()) {
                     if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()).or(self.root.as_deref()) {
@@ -5452,6 +5473,10 @@ impl SuosStorm {
             Some(Action::ToggleProblems)
         } else if k(alt, Key::Num8) {
             Some(Action::ToggleDatabase)
+        } else if k(alt, Key::Num9) {
+            Some(Action::ToggleDeploy)
+        } else if k(ctrl | alt | Modifiers::SHIFT, Key::U) {
+            Some(Action::UploadFile)
         } else if k(alt, Key::Num0) {
             Some(Action::ToggleGit)
         } else if k(ctrl, Key::S) {
@@ -5707,6 +5732,7 @@ impl SuosStorm {
                                 Some(Action::ToggleTodo),
                                 Some(Action::ToggleTests),
                                 Some(Action::ToggleDatabase),
+                                Some(Action::ToggleDeploy),
                                 None,
                                 Some(Action::SplitEditor),
                                 None,
@@ -5774,6 +5800,7 @@ impl SuosStorm {
                                 Some(Action::RunTests),
                                 Some(Action::RunHttp),
                                 Some(Action::RunSql),
+                                Some(Action::UploadFile),
                             ],
                         );
                     });
@@ -6032,7 +6059,8 @@ impl SuosStorm {
                                 self.expanded.remove(&key);
                             }
                         }
-                        Self::tree_context(&r, &root, true, &mut acts);
+                        let key = root.display().to_string();
+                        Self::tree_context(&r, &root, true, &mut acts, self.persist.deploy.get(&key).map(|v| v.as_slice()).unwrap_or(&[]));
                         if root_open {
                             self.tree_dir(ui, &root, 1, &mut acts, false);
                         }
@@ -6099,7 +6127,7 @@ impl SuosStorm {
         resp
     }
 
-    fn tree_context(r: &egui::Response, path: &Path, is_dir: bool, acts: &mut Vec<TreeAct>) {
+    fn tree_context(r: &egui::Response, path: &Path, is_dir: bool, acts: &mut Vec<TreeAct>, targets: &[deploy::Target]) {
         r.context_menu(|ui| {
             let dir = if is_dir {
                 path.to_path_buf()
@@ -6136,6 +6164,7 @@ impl SuosStorm {
                 acts.push(TreeAct::TermHere(dir));
                 ui.close_menu();
             }
+            Self::deploy_tree_menu(targets, ui, path, is_dir, acts);
         });
     }
 
@@ -6162,7 +6191,8 @@ impl SuosStorm {
                     acts.push(TreeAct::Open(e.path.clone()));
                 }
             }
-            Self::tree_context(&r, &e.path, e.is_dir, acts);
+            let key = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
+            Self::tree_context(&r, &e.path, e.is_dir, acts, self.persist.deploy.get(&key).map(|v| v.as_slice()).unwrap_or(&[]));
             if open {
                 self.tree_dir(ui, &e.path, depth + 1, acts, dim);
             }
@@ -6194,6 +6224,8 @@ impl SuosStorm {
                 self.set_status("Pad gekopieerd", false);
             }
             TreeAct::Reveal(p) => reveal_in_explorer(&p),
+            TreeAct::Upload(t, p) => self.deploy_upload(ctx, &t, vec![p]),
+            TreeAct::Download(t, p) => self.deploy_download(ctx, &t, p),
             TreeAct::TermHere(d) => {
                 self.term.cwd = d;
                 self.persist.show_bottom = true;
@@ -6333,6 +6365,10 @@ impl SuosStorm {
                         if self.http.req.is_some() || self.bottom == Bottom::Http {
                             ui.selectable_value(&mut self.bottom, Bottom::Http, "HTTP");
                         }
+                        if !self.targets().is_empty() || self.bottom == Bottom::Deploy {
+                            let l = if self.deploy.jobs.is_empty() { RichText::new("Deployment") } else { RichText::new("Deployment ⬆").color(th().info) };
+                            ui.selectable_value(&mut self.bottom, Bottom::Deploy, l);
+                        }
                         if !self.persist.db_conns.is_empty() || self.bottom == Bottom::Database {
                             let busy = self.db.live.values().any(|l| matches!(l.state, dbui::LiveState::Connected(_)));
                             let l = if busy { RichText::new("Database ●").color(th().ok) } else { RichText::new("Database") };
@@ -6379,6 +6415,7 @@ impl SuosStorm {
                     Bottom::Http => self.http_ui(ui),
                     Bottom::Tests => self.tests_ui(ui),
                     Bottom::Database => self.database_ui(ui),
+                    Bottom::Deploy => self.deploy_ui(ui),
                 }
             });
     }
@@ -10506,6 +10543,7 @@ impl SuosStorm {
         self.poll_updates();
         self.update_typos(ctx);
         self.poll_db();
+        self.poll_deploy(ctx);
         self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
@@ -10552,6 +10590,7 @@ impl SuosStorm {
         self.compare_ui(ctx);
         self.update_ui(ctx);
         self.db_windows_ui(ctx);
+        self.deploy_windows_ui(ctx);
 
         if let Some(p) = self.pending_project.take() {
             if p.is_dir() {
@@ -11008,6 +11047,54 @@ mod tests {
         // uitzetten: geen golflijnen en geen acties
         h.app.persist.spell_check = false;
         assert!(h.app.spell_actions(&h.ctx.clone()).is_empty());
+    }
+
+    /// Deployment naar een lokale map: automatisch bij opslaan, vanuit de boom en de scripts.
+    #[test]
+    fn deployment_local_target() {
+        let mut h = Harness::new("deploy");
+        let root = h.dir.clone();
+        h.app.root = Some(root.clone());
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let dest = h.dir.join("..").join(format!("deploy_doel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::write(root.join("package.json"), r#"{"scripts": {"build": "vite build"}}"#).unwrap();
+        let key = root.display().to_string();
+        h.app.persist.deploy.insert(
+            key,
+            vec![deploy::Target { name: "lokaal".into(), protocol: deploy::Protocol::Local, remote_root: dest.display().to_string(), on_save: true, ..Default::default() }],
+        );
+        let wait = |h: &mut Harness| {
+            for _ in 0..200 {
+                h.frames(1);
+                if h.app.deploy.jobs.is_empty() && h.app.deploy.saved.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // opslaan → automatisch uploaden
+        h.open("src/a.php", "<?php echo 1;");
+        h.app.tabs[0].dirty = true;
+        h.app.run_action(&h.ctx.clone(), Action::Save);
+        wait(&mut h);
+        assert_eq!(std::fs::read_to_string(dest.join("src").join("a.php")).unwrap(), "<?php echo 1;");
+        assert!(h.app.deploy.log.iter().any(|(l, e)| !e && l.starts_with("Geüpload")), "{:?}", h.app.deploy.log);
+        // hele project vanuit de boom (package.json komt mee)
+        h.app.apply_tree_act(&h.ctx.clone(), TreeAct::Upload("lokaal".into(), root.clone()));
+        wait(&mut h);
+        assert!(dest.join("package.json").exists());
+        // downloaden zet het serverbestand terug
+        std::fs::write(dest.join("src").join("a.php"), "<?php echo 2;").unwrap();
+        h.app.apply_tree_act(&h.ctx.clone(), TreeAct::Download("lokaal".into(), root.join("src").join("a.php")));
+        wait(&mut h);
+        assert_eq!(h.app.tabs[0].text, "<?php echo 2;");
+        // paneel met scripts tekent zonder fouten
+        h.app.run_action(&h.ctx.clone(), Action::ToggleDeploy);
+        h.app.deploy.view = deployui::View::Scripts;
+        h.frames(2);
+        assert_eq!(h.app.deploy.scripts.as_ref().map(|s| s.len()), Some(1));
+        let _ = std::fs::remove_dir_all(&dest);
     }
 
     /// Databasevenster met een echte SQLite-database: verbinden, SQL uit een .sql-bestand
