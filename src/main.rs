@@ -23,6 +23,8 @@ mod media;
 mod multi;
 mod project;
 mod snippet;
+mod spell;
+mod spellui;
 mod structure;
 mod templates;
 mod terminal;
@@ -175,6 +177,10 @@ struct Persist {
     keys: HashMap<String, String>,
     /// dagelijks controleren op een nieuwe versie
     auto_update: bool,
+    /// spellingcontrole in commentaar, strings en tekst
+    spell_check: bool,
+    /// eigen woorden (spelling)
+    spell_words: Vec<String>,
     /// laatste controle op updates (Unix-seconden)
     update_checked: u64,
 }
@@ -215,6 +221,8 @@ impl Default for Persist {
             templates: snippet::defaults(),
             keys: HashMap::new(),
             auto_update: true,
+            spell_check: true,
+            spell_words: Vec::new(),
             update_checked: 0,
         }
     }
@@ -623,6 +631,8 @@ struct Tab {
     preview: viewer::Preview,
     /// extra cursors (anker, cursor) naast die van egui
     extra: Vec<(usize, usize)>,
+    /// typfouten (spellingcontrole)
+    typos: spellui::TypoState,
 }
 
 impl Tab {
@@ -656,6 +666,7 @@ impl Tab {
             view: viewer::View::Both,
             preview: viewer::Preview::default(),
             extra: Vec::new(),
+            typos: Default::default(),
         }
     }
     fn title(&self) -> String {
@@ -1175,6 +1186,8 @@ struct SuosStorm {
     allow_close: bool,
     /// bijwerken via GitHub Releases
     upd: updates::UpdState,
+    /// spellingcontrole van het systeem (pas bij eerste gebruik aangemaakt)
+    speller: Option<spell::Speller>,
     /// laatste controle op wijzigingen van buitenaf
     disk_checked: Instant,
     window_focused: bool,
@@ -1768,6 +1781,7 @@ impl SuosStorm {
             focus_editor: false,
             allow_close: false,
             upd: Default::default(),
+            speller: None,
             disk_checked: Instant::now(),
             window_focused: true,
             shift_down: false,
@@ -3421,7 +3435,13 @@ impl SuosStorm {
                 lsp::Reply::CodeActions { uid, seq, actions } => {
                     if self.act_want == Some((uid, seq)) {
                         self.act_want = None;
-                        if actions.is_empty() {
+                        // eigen acties (spelling) die al openstaan blijven bovenaan
+                        let local_open = self.act_only.is_none() && self.actions.as_ref().map(|a| a.0 == uid).unwrap_or(false);
+                        if local_open {
+                            if let Some((_, items, _)) = &mut self.actions {
+                                items.extend(actions);
+                            }
+                        } else if actions.is_empty() {
                             let msg = if self.act_only.is_some() {
                                 "Geen refactorings op deze plek (selecteer eerst code; Variabele extraheren: Ctrl+Alt+V)"
                             } else {
@@ -3637,6 +3657,14 @@ impl SuosStorm {
 
     /// Alt+Enter: quick fixes en refactorings op de cursor of selectie.
     fn show_intentions(&mut self, ctx: &egui::Context) {
+        // eerst de eigen acties (spelling), die van de taalserver komen erbij
+        let local = self.spell_actions(ctx);
+        if !local.is_empty() {
+            if let Some(uid) = self.tabs.get(self.active).map(|t| t.uid) {
+                self.close_completion();
+                self.actions = Some((uid, local, 0));
+            }
+        }
         self.show_actions(ctx, None);
     }
 
@@ -3665,7 +3693,7 @@ impl SuosStorm {
             self.act_only = only;
         } else if only.is_some() {
             self.set_status("Geen refactorings: geen taalserver actief voor dit bestand (Variabele extraheren: Ctrl+Alt+V)", false);
-        } else {
+        } else if self.actions.as_ref().map(|a| a.0 != uid).unwrap_or(true) {
             self.set_status("Geen quick fixes: geen taalserver actief voor dit bestand", false);
         }
     }
@@ -3674,6 +3702,9 @@ impl SuosStorm {
     fn run_intention(&mut self, i: usize) {
         let Some((_, items, _)) = self.actions.take() else { return };
         let Some(a) = items.get(i) else { return };
+        if self.run_spell_action(&a.kind) {
+            return;
+        }
         if let Some(why) = &a.disabled {
             self.set_status(format!("‘{}’ kan nu niet: {why}", a.title), true);
             return;
@@ -8159,6 +8190,14 @@ impl SuosStorm {
         let focus_req = is_active && std::mem::take(&mut self.focus_editor);
         let font_key = self.persist.font_size.to_bits();
         let diags: Vec<lsp::Diag> = self.tab_diags(idx).into_iter().filter(|d| d.severity <= 3).collect();
+        let typos: Vec<(usize, usize, usize)> = {
+            let t = &self.tabs[idx];
+            if self.persist.spell_check && t.typos.rev == t.rev {
+                t.typos.list.iter().map(|x| (x.line, x.col, x.end_col)).collect()
+            } else {
+                Vec::new()
+            }
+        };
         let mut line_sev: HashMap<usize, u8> = HashMap::new();
         for d in &diags {
             let e = line_sev.entry(d.line).or_insert(9);
@@ -8497,6 +8536,15 @@ impl SuosStorm {
                             }
                             paint_squiggle(ui.painter(), gpos.x + x0, gpos.x + x1, y, sev_color(d.severity));
                         }
+                    }
+                    // typfouten (spelling)
+                    for &(l, c0, c1) in &typos {
+                        let Some(row) = galley.rows.get(l) else { continue };
+                        let y = gpos.y + row.rect.max.y - 1.5;
+                        if y < clip.top() - 4.0 || y > clip.bottom() + row_h || row.rect.height() < 0.5 {
+                            continue;
+                        }
+                        paint_squiggle(ui.painter(), gpos.x + col_x(row, c0), gpos.x + col_x(row, c1), y, th().typo);
                     }
 
                     // muispositie → (regel, utf16-kolom) voor hover en Ctrl+klik
@@ -9828,6 +9876,9 @@ impl SuosStorm {
                             }
                         });
                         ui.end_row();
+                        ui.label("Spelling");
+                        self.spell_settings_ui(ui);
+                        ui.end_row();
                         ui.label("Updates");
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut self.persist.auto_update, "Elke dag automatisch controleren");
@@ -10398,6 +10449,7 @@ impl SuosStorm {
         self.update_doc_highlight(ctx);
         self.poll_git(ctx);
         self.poll_updates();
+        self.update_typos(ctx);
         self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
@@ -10860,6 +10912,47 @@ mod tests {
     }
 
     /// Elke actie staat één keer in de lijst, met een eigen naam en sneltoets.
+    #[test]
+    fn spelling_typos_and_fixes() {
+        let mut h = Harness::new("spelling");
+        h.app.speller = Some(spell::Speller::fake(&["fuot", "ander"]));
+        h.open("a.js", "// dit is fuot en ander\nlet fuot = 1;\n");
+        h.frames(2);
+        let words: Vec<String> = h.app.tabs[0].typos.list.iter().map(|t| t.word.clone()).collect();
+        // alleen in commentaar, niet in code
+        assert_eq!(words, vec!["fuot".to_string(), "ander".to_string()]);
+        // Alt+Enter op de typfout: suggestie vervangt het woord
+        h.app.focus_editor = true;
+        h.select(12, 12);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::ALT);
+        let titles: Vec<String> = h.app.actions.as_ref().map(|a| a.1.iter().map(|x| x.title.clone()).collect()).unwrap_or_default();
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles[0].contains("voorbeeld") && titles[1].contains("woordenboek"), "{titles:?}");
+        h.app.run_intention(0);
+        assert_eq!(h.text(), "// dit is voorbeeld en ander\nlet fuot = 1;\n");
+        // na een pauze opnieuw nagekeken
+        h.app.tabs[0].typos.rev = 0;
+        h.frames(2);
+        let words: Vec<String> = h.app.tabs[0].typos.list.iter().map(|t| t.word.clone()).collect();
+        assert_eq!(words, vec!["ander".to_string()]);
+        // toevoegen aan het woordenboek
+        let c = h.text().find("ander").unwrap();
+        h.select(c + 1, c + 1);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::ALT);
+        let n = h.app.actions.as_ref().map(|a| a.1.len()).unwrap_or(0);
+        h.app.run_intention(n - 1);
+        assert_eq!(h.app.persist.spell_words, vec!["ander".to_string()]);
+        assert!(h.app.tabs[0].typos.list.is_empty());
+        h.app.tabs[0].typos.rev = 0;
+        h.frames(2);
+        assert!(h.app.tabs[0].typos.list.is_empty());
+        // uitzetten: geen golflijnen en geen acties
+        h.app.persist.spell_check = false;
+        assert!(h.app.spell_actions(&h.ctx.clone()).is_empty());
+    }
+
     #[test]
     fn actions_are_consistent() {
         let mut labels = HashSet::new();

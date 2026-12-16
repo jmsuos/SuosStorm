@@ -3560,6 +3560,9 @@ dependencies = [
  "ed25519-dalek",
  "eframe",
  "image",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
  "png",
  "regex",
  "resvg",
@@ -3568,6 +3571,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tungstenite",
+ "windows 0.58.0",
  "winresource",
 ]
 
