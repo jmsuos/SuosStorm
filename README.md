@@ -22,7 +22,7 @@ Eén programma: geen Java, geen Electron en geen webview. De app rendert met Ope
 | **Taalservers (LSP)** | Slimme aanvulling, foutcontrole (golflijnen, kantlijn, paneel *Problemen*), documentatie bij hover of `Ctrl+Q`, ga-naar-definitie (`Ctrl+B` / `Ctrl+klik`), ga naar implementatie (`Ctrl+Alt+B`), gebruik zoeken (`Alt+F7`, zonder server tekstueel op heel woord), parameterinfo tijdens typen of met `Ctrl+P`, quick fixes en refactorings (`Alt+Enter`), markeren van het symbool onder de cursor en symbolen in het hele project (`#` in *Overal zoeken*, `Ctrl+Alt+Shift+N`). PHP (Intelephense), JavaScript/TypeScript, HTML/XHTML, CSS/SCSS/Less, JSON, Python (Pyright), XML (LemMinX) en Rust (rust-analyzer). Installeren en instellen via *Instellingen → Taalservers*. |
 | **Foutcontrole zonder server** | Ingebouwde controle voor XML/XHTML/SVG (well-formedness, entiteiten, attributen) en HTML (niet-gesloten of verkeerd geneste tags, dubbele attributen). |
 | **Git** | Gewijzigde bestanden gekleurd in de projectboom, wijzigingsmarkeringen in de kantlijn, paneel *Git* met verschillen, commit (en push), pull, push, terugdraaien, branches wisselen en aanmaken (statusbalk). *Git → Annotaties* zet `git blame` in de kantlijn (ook voor nog niet opgeslagen regels; klik toont de commit). Het tabblad *Log* toont de geschiedenis van het project of van één bestand met de wijzigingen per commit; *Stash* zet wijzigingen opzij en terug. Bij merge-conflicten toont de editor een balk om per conflict de eigen, de binnenkomende of beide versies te houden, en kun je een lopende merge of rebase afbreken. |
-| **Debugger (PHP en Node.js)** | PHP via Xdebug, JavaScript en TypeScript via de Node.js-inspector (TypeScript zonder bronkaarten: Node 22.18+ haalt de types zelf weg). Breakpoints (klik in de kantlijn of `Ctrl+F8`), *Bestand debuggen* (`Shift+F9`, voor .php, .js en .ts), *Luisteren* voor PHP-verzoeken uit de browser of Docker, *Node koppelen* voor een proces dat met `node --inspect` draait, stappen (`F7` / `F8` / `Shift+F8`), hervatten (`F9`), call stack, variabelen (uitklapbaar), expressies evalueren, watches (worden bij elke pauze opnieuw berekend) en de waarde van een variabele bij hover. Voorwaardelijke breakpoints en *pauzeren vanaf de n-de keer* via `Ctrl+Shift+F8` of rechtsklik in de kantlijn; *Breakpoints bekijken* toont ze allemaal. Padkoppelingen voor servers en containers. |
+| **Debugger (PHP, JavaScript, Python)** | PHP via Xdebug, JavaScript en TypeScript via de Node.js-inspector of in de browser (Chrome, Edge, Chromium, Brave), Python via debugpy. Source maps worden gevolgd: breakpoints en de stack staan in je originele bestanden (TypeScript, gebundelde code van Vite/webpack/esbuild, Vue). Breakpoints (klik in de kantlijn of `Ctrl+F8`), *Bestand debuggen* (`Shift+F9`, voor .php, .js, .ts en .py), *Browser* (start de browser met de debugger op het adres van je dev-server), *Luisteren* voor PHP-verzoeken uit de browser of Docker, *Node koppelen* voor een proces dat met `node --inspect` draait, stappen (`F7` / `F8` / `Shift+F8`), hervatten (`F9`), call stack, variabelen (uitklapbaar), expressies evalueren, watches (worden bij elke pauze opnieuw berekend) en de waarde van een variabele bij hover. Voorwaardelijke breakpoints en *pauzeren vanaf de n-de keer* via `Ctrl+Shift+F8` of rechtsklik in de kantlijn; *Breakpoints bekijken* toont ze allemaal. Padkoppelingen voor servers en containers. |
 | **Terminal** | Ingebouwd, met meerdere tabbladen (`+`) en per tabblad cmd, Windows PowerShell of PowerShell 7 (standaard in *Instellingen*). Geschiedenis (↑/↓), `cd`, stoppen, kopiëren en ANSI-kleuren. Draait er een proces, dan gaat wat je typt naar dat proces, zodat vragen als die van `npm init` werken; vragen zonder regeleinde en voortgangsbalken worden meteen getoond. Het is geen echte console: programma's die rechtstreeks van de console lezen (wachtwoordvragen, volledige-schermprogramma's) werken niet. |
 | **Uitvoeren** | `Shift+F10` draait het huidige bestand (php, node, python, cargo, go, bat, ps1, html). Er is ook een *PHP-ontwikkelserver* (`php -S localhost:8000`). |
 | **Instellingen per project** | `.editorconfig` wordt gelezen (`indent_style`, `indent_size`/`tab_width`, `end_of_line` voor nieuwe bestanden, `insert_final_newline`, `trim_trailing_whitespace`). Daarnaast kun je in *Instellingen* per taal inspringen instellen; `.editorconfig` gaat daar voor. |
@@ -99,7 +99,15 @@ xdebug.start_with_request=trigger
 
 ### JavaScript debuggen met Node.js
 
-`Shift+F9` in een `.js`-, `.mjs`- of `.cjs`-bestand start Node met `--inspect-brk` en koppelt de debugger. Voor een server of ander proces dat al draait: start het met `node --inspect app.js` en klik *Node koppelen* in het Debug-paneel (poort 9229, instelbaar). TypeScript wordt nog niet direct ondersteund; debug de gecompileerde JavaScript.
+`Shift+F9` in een `.js`-, `.mjs`-, `.cjs`- of `.ts`-bestand start Node met `--inspect-brk` en koppelt de debugger. Voor een server of ander proces dat al draait: start het met `node --inspect app.js` en klik *Node koppelen* in het Debug-paneel (poort 9229, instelbaar). Gecompileerde code met een source map (`tsc --sourceMap`, esbuild, webpack, …) debug je in de originele bestanden: zet de breakpoints gewoon in je `.ts`-bestand.
+
+### JavaScript debuggen in de browser
+
+*Debug → JavaScript debuggen in de browser…* (of *Browser* in het Debug-paneel) vraagt het adres van je site (bijv. de Vite-server op `http://localhost:5173`) en de *webmap*: de map in het project die de server op `/` serveert (bijv. `public`; alleen nodig voor scripts zonder source map). SuosStorm start Chrome, Edge, Chromium of Brave met een eigen profiel en de debugpoort open. Breakpoints, stappen, variabelen, watches en de console werken zoals bij Node; de sessie blijft staan bij het herladen van de pagina en stopt als je het tabblad of de browser sluit.
+
+### Python debuggen
+
+Installeer eenmalig debugpy: `pip install debugpy`. Daarna start `Shift+F9` in een `.py`-bestand het script met `python -m debugpy --listen … --wait-for-client` in de terminal en koppelt de debugger. Alleen je eigen code wordt doorlopen (*just my code*); bij een onafgevangen exception pauzeert de debugger op die plek.
 
 ### Huisstijl
 
@@ -197,7 +205,10 @@ src/
   markup.rs     ingebouwde XML/HTML-foutcontrole
   git.rs        git-opdrachten, status ontleden, regel-diff voor de kantlijn
   debug.rs      PHP-debugger: DBGp-protocol (Xdebug), XML/base64, padkoppelingen
-  cdp.rs        Node.js-debugger: Chrome DevTools Protocol via WebSocket
+  cdp.rs        JavaScript-debugger (Node.js en browser): Chrome DevTools Protocol via WebSocket
+  sourcemap.rs  source maps (VLQ), URL's en paden naar lokale bestanden
+  dap.rs        Python-debugger: Debug Adapter Protocol (debugpy)
+  jsdebug.rs    UI: browser starten, Python debuggen
   fold.rs       code folding: inklapbare blokken per taal
   editorconfig.rs  .editorconfig lezen (inspringing, regeleinden, witruimte)
   history.rs    lokale geschiedenis en regel-diff (ook naast elkaar)
@@ -228,4 +239,4 @@ build.rs        versie (VERSION / SUOS_VERSION) en huisstijl: schaalt assets/Suo
 
 ## Wat (nog) niet
 
-SuosStorm is een lichte editor en geen volledige PhpStorm. Refactorings zoals verplaatsen of methode extraheren komen alleen van de taalserver (*Refactorings van de taalserver…*); zelf kent SuosStorm alleen hernoemen en variabele extraheren. Het databasevenster toont en bevraagt gegevens, maar heeft (nog) geen bewerkbare tabellen, schema-ontwerper of SSH-tunnel. De debugger ondersteunt PHP (Xdebug) en JavaScript/TypeScript (Node.js); bronkaarten (bijv. gebundelde code of TypeScript met `enum`), browser-JavaScript en Python zitten er nog niet in.
+SuosStorm is een lichte editor en geen volledige PhpStorm. Refactorings zoals verplaatsen of methode extraheren komen alleen van de taalserver (*Refactorings van de taalserver…*); zelf kent SuosStorm alleen hernoemen en variabele extraheren. Het databasevenster toont en bevraagt gegevens, maar heeft (nog) geen bewerkbare tabellen, schema-ontwerper of SSH-tunnel. De debugger ondersteunt PHP (Xdebug), JavaScript/TypeScript (Node.js en Chromium-browsers, met source maps) en Python (debugpy); Firefox, Safari en source maps met secties (`sections`) worden niet ondersteund.
