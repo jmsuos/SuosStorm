@@ -478,6 +478,7 @@ Wat in de gekozen modus niet mocht, wordt gemeld met een knop om met een ruimere
 
 - **Code meesturen**: selecteer code, rechtsklik en kies *Vraag Claude over selectie*. Zonder selectie gaan het actieve bestand en de cursorregel mee (uit te zetten).
 - **Wijzigingen**: bestanden die Claude aanpast worden in de editor herladen en staan onder het gesprek; daarna worden projectboom en Git bijgewerkt.
+- **`/buddy`**: typ `/buddy` in de invoer en er komt een klein ASCII-maatje uit het ei, net als de companion van Claude Code. Soort, zeldzaamheid, hoed en stats volgen uit je Claude-account (dus hetzelfde maatje als in Claude Code); een model bedenkt naam en persoonlijkheid. Het zit naast de invoer, reageert na elke beurt soms in een tekstballon en antwoordt als je het bij naam aanspreekt. `/buddy pet` aaien (of klik erop), `/buddy off` / `/buddy on` stil of terug.
 - **Gesprek**: loopt door, ook na een herstart (per project), tot je *Nieuw gesprek* kiest. Model kiezen (Standaard, Sonnet, Opus, Haiku) en stoppen kan in het paneel.
 
 ### 🖼️ Afbeeldingen en voorbeelden
@@ -737,6 +738,8 @@ src/
   updates.rs       UI: venster Bijwerken en de ⬆ in de statusbalk
   claude.rs        Claude Code: `claude -p` met stream-json starten, uitvoer ontleden, gesprek bijhouden
   claudeui.rs      UI: paneel Claude Code (gesprek, tools en diffs, modus, model)
+  buddy.rs         /buddy: maatje afleiden uit je account (wyhash/FNV + mulberry32), sprites, prompts
+  buddyui.rs       UI: maatje naast de invoer, tekstballon, aaien, kaart
   media.rs         afbeeldingen decoderen en SVG tekenen (image, resvg)
   markdown.rs      Markdown-parser voor het voorbeeld
   viewer.rs        UI: afbeeldingsviewer en voorbeeld naast de editor

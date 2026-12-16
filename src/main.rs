@@ -3,6 +3,8 @@
 #![allow(deprecated)]
 
 mod cdp;
+mod buddy;
+mod buddyui;
 mod claude;
 mod claudeui;
 mod dap;
@@ -214,6 +216,10 @@ struct Persist {
     claude_file_ctx: bool,
     /// laatste Claude Code-sessie per projectmap (om verder te gaan na een herstart)
     claude_sessions: HashMap<String, String>,
+    /// het `/buddy`-maatje (naam en persoonlijkheid; het uiterlijk volgt uit je account)
+    buddy: Option<buddy::Soul>,
+    /// maatje verborgen (`/buddy off`)
+    buddy_muted: bool,
     /// projectmappen die je vertrouwt (git, taalservers en Claude Code mogen draaien)
     trusted_projects: Vec<PathBuf>,
     /// eerder geopende projecten zijn eenmalig als vertrouwd overgenomen
@@ -270,6 +276,8 @@ impl Default for Persist {
             claude_program: String::new(),
             claude_file_ctx: true,
             claude_sessions: HashMap::new(),
+            buddy: None,
+            buddy_muted: false,
             trusted_projects: Vec::new(),
             trust_migrated: false,
         }
@@ -1320,6 +1328,8 @@ struct SuosStorm {
     deploy: deployui::DeployState,
     /// paneel Claude Code
     claude: claudeui::ClaudeState,
+    /// het `/buddy`-maatje naast de invoer van Claude
+    buddy: buddyui::BuddyState,
     /// venster voor browserdebuggen open
     browser_dlg: bool,
     /// laatste controle op wijzigingen van buitenaf
@@ -1923,6 +1933,7 @@ impl SuosStorm {
             db: Default::default(),
             deploy: Default::default(),
             claude: Default::default(),
+            buddy: Default::default(),
             browser_dlg: false,
             disk_checked: Instant::now(),
             window_focused: true,
@@ -11181,6 +11192,42 @@ mod tests {
         let persist = Persist { lsp_enabled: false, restore_session: false, recent_projects: vec![proj.clone()], ..Default::default() };
         let app = SuosStorm::build(&h.ctx, persist);
         assert!(app.persist.trust_migrated && trust::is_trusted(&app.persist.trusted_projects, &proj));
+    }
+
+    #[test]
+    fn buddy_command() {
+        let mut h = Harness::new("buddy");
+        h.app.persist.show_claude = true;
+        h.app.claude.focus = true;
+        h.frames(2);
+        let mut send = |h: &mut Harness, t: &str| {
+            h.events.push(egui::Event::Text(t.into()));
+            h.frames(1);
+            h.key(Key::Enter, Modifiers::NONE);
+            h.frames(1);
+        };
+        send(&mut h, "/buddy pet");
+        assert!(matches!(h.app.claude.chat.items.last(), Some(claude::Item::Assistant { text, .. }) if text.contains("nog geen maatje")));
+        send(&mut h, "/buddy");
+        assert!(!h.app.claude.running(), "/buddy gaat niet naar Claude");
+        assert!(matches!(h.app.claude.chat.items.last(), Some(claude::Item::Buddy)));
+        for _ in 0..200 {
+            if h.app.persist.buddy.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            h.frames(1);
+        }
+        let name = h.app.persist.buddy.clone().expect("maatje uitgekomen").name;
+        assert!(!name.is_empty());
+        assert!(h.app.buddy_system().is_some_and(|s| s.contains(&name)));
+        send(&mut h, "/buddy off");
+        assert!(h.app.persist.buddy_muted && h.app.buddy_system().is_none());
+        send(&mut h, "/buddy on");
+        assert!(!h.app.persist.buddy_muted);
+        send(&mut h, "/buddy pet");
+        h.frames(3);
+        assert!(h.app.claude.input.is_empty());
     }
 
     #[test]
