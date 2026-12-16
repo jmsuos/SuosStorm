@@ -401,7 +401,7 @@ impl SuosStorm {
     }
 
     /// Link uit het voorbeeld: web in de browser, een bestand in de editor.
-    fn open_link(&mut self, ctx: &egui::Context, dir: Option<&Path>, url: &str) {
+    pub(crate) fn open_link(&mut self, ctx: &egui::Context, dir: Option<&Path>, url: &str) {
         if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
             ctx.open_url(egui::OpenUrl::new_tab(url));
             return;
@@ -423,17 +423,17 @@ impl SuosStorm {
 }
 
 /// Tekent Markdown-blokken.
-struct MdRender<'a> {
-    imgs: &'a mut HashMap<PathBuf, Option<egui::TextureHandle>>,
-    dir: Option<&'a Path>,
-    clicked: &'a mut Option<String>,
-    ctx: &'a egui::Context,
+pub(crate) struct MdRender<'a> {
+    pub(crate) imgs: &'a mut HashMap<PathBuf, Option<egui::TextureHandle>>,
+    pub(crate) dir: Option<&'a Path>,
+    pub(crate) clicked: &'a mut Option<String>,
+    pub(crate) ctx: &'a egui::Context,
 }
 
 const MD_SIZE: f32 = 14.0;
 
 impl MdRender<'_> {
-    fn blocks(&mut self, ui: &mut egui::Ui, blocks: &[Block], color: Color32) {
+    pub(crate) fn blocks(&mut self, ui: &mut egui::Ui, blocks: &[Block], color: Color32) {
         for (k, b) in blocks.iter().enumerate() {
             ui.push_id(k, |ui| self.block(ui, b, color));
             ui.add_space(8.0);
