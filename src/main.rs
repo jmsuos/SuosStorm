@@ -3,8 +3,14 @@
 #![allow(deprecated)]
 
 mod cdp;
+mod dap;
 mod cursors;
+mod db;
+mod dbui;
 mod deco;
+mod deploy;
+mod deployui;
+mod jsdebug;
 mod debug;
 mod edit;
 mod editorconfig;
@@ -23,6 +29,9 @@ mod media;
 mod multi;
 mod project;
 mod snippet;
+mod sourcemap;
+mod spell;
+mod spellui;
 mod structure;
 mod templates;
 mod terminal;
@@ -157,6 +166,9 @@ struct Persist {
     debug_maps: Vec<debug::PathMap>,
     /// inspector-poort voor "Koppelen aan Node.js"
     debug_node_port: u16,
+    /// browserdebuggen: adres en webmap (relatief aan het project)
+    browser_url: String,
+    browser_web_root: String,
     /// code opmaken (via de taalserver) bij opslaan
     format_on_save: bool,
     /// licentiesleutel voor Intelephense Premium (o.a. hernoemen in PHP)
@@ -175,6 +187,16 @@ struct Persist {
     keys: HashMap<String, String>,
     /// dagelijks controleren op een nieuwe versie
     auto_update: bool,
+    /// spellingcontrole in commentaar, strings en tekst
+    spell_check: bool,
+    /// eigen woorden (spelling)
+    spell_words: Vec<String>,
+    /// databaseverbindingen (zonder wachtwoorden)
+    db_conns: Vec<db::ConnCfg>,
+    /// verbinding voor .sql-bestanden
+    db_active: Option<String>,
+    /// deployment-servers per projectmap
+    deploy: HashMap<String, Vec<deploy::Target>>,
     /// laatste controle op updates (Unix-seconden)
     update_checked: u64,
 }
@@ -206,6 +228,8 @@ impl Default for Persist {
             debug_first_line: false,
             debug_maps: Vec::new(),
             debug_node_port: 9229,
+            browser_url: "http://localhost:5173".into(),
+            browser_web_root: String::new(),
             format_on_save: false,
             intelephense_key: String::new(),
             theme: "vice".into(),
@@ -215,6 +239,11 @@ impl Default for Persist {
             templates: snippet::defaults(),
             keys: HashMap::new(),
             auto_update: true,
+            spell_check: true,
+            spell_words: Vec::new(),
+            db_conns: Vec::new(),
+            db_active: None,
+            deploy: HashMap::new(),
             update_checked: 0,
         }
     }
@@ -283,6 +312,7 @@ enum Action {
     GitInit,
     DebugFile,
     DebugAttachNode,
+    DebugBrowser,
     DebugListen,
     DebugResume,
     DebugStepOver,
@@ -321,6 +351,10 @@ enum Action {
     RunHttp,
     RunTests,
     ToggleTests,
+    ToggleDatabase,
+    RunSql,
+    ToggleDeploy,
+    UploadFile,
     CompareWithFile,
     ExtractVariable,
     AddNextOccurrence,
@@ -346,7 +380,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::Shortcuts, Action::About, Action::GotoDefinition, Action::QuickDoc,
     Action::NextProblem, Action::PrevProblem, Action::ToggleProblems, Action::RestartLsp,
     Action::ToggleGit, Action::GitCommit, Action::GitPush, Action::GitPull, Action::GitRefresh,
-    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
+    Action::GitNewBranch, Action::GitInit, Action::DebugFile, Action::DebugAttachNode, Action::DebugBrowser, Action::DebugListen,
     Action::DebugResume, Action::DebugStepOver, Action::DebugStepInto, Action::DebugStepOut,
     Action::DebugStop, Action::ToggleBreakpoint, Action::ToggleDebug, Action::RenameSymbol,
     Action::FormatCode, Action::FoldCollapse, Action::FoldExpand, Action::FoldCollapseAll,
@@ -355,7 +389,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
-    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests,
+    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests, Action::ToggleDatabase, Action::RunSql, Action::ToggleDeploy, Action::UploadFile,
     Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
     Action::AddNextOccurrence, Action::RemoveOccurrence, Action::SelectAllOccurrences,
     Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap, Action::CheckUpdates,
@@ -415,7 +449,8 @@ impl Action {
             Action::GitRefresh => "Git: status vernieuwen",
             Action::GitNewBranch => "Git: nieuwe branch…",
             Action::GitInit => "Git: repository aanmaken",
-            Action::DebugFile => "Huidig bestand debuggen (PHP / Node.js)",
+            Action::DebugFile => "Huidig bestand debuggen (PHP / Node.js / Python)",
+            Action::DebugBrowser => "JavaScript debuggen in de browser (Chrome/Edge)…",
             Action::DebugAttachNode => "Koppelen aan Node.js-proces (--inspect)",
             Action::DebugListen => "Luisteren naar PHP-debugverbindingen aan/uit",
             Action::DebugResume => "Debug: hervatten",
@@ -455,6 +490,10 @@ impl Action {
             Action::RunHttp => "HTTP-verzoek uitvoeren",
             Action::RunTests => "Tests uitvoeren",
             Action::ToggleTests => "Testresultaten",
+            Action::ToggleDatabase => "Database",
+            Action::RunSql => "SQL uitvoeren",
+            Action::ToggleDeploy => "Deployment (servers, scripts, Docker)",
+            Action::UploadFile => "Bestand uploaden naar server",
             Action::CompareWithFile => "Vergelijken met bestand…",
             Action::ExtractVariable => "Variabele extraheren",
             Action::AddNextOccurrence => "Volgende voorkomen erbij selecteren",
@@ -508,6 +547,10 @@ impl Action {
             Action::NextProblem => "F2",
             Action::PrevProblem => "Shift+F2",
             Action::ToggleProblems => "Alt+6",
+            Action::ToggleDatabase => "Alt+8",
+            Action::RunSql => "Ctrl+Enter",
+            Action::ToggleDeploy => "Alt+9",
+            Action::UploadFile => "Ctrl+Alt+Shift+U",
             Action::ToggleGit => "Alt+0",
             Action::GitCommit => "Ctrl+K",
             Action::GitPush => "Ctrl+Shift+K",
@@ -623,6 +666,8 @@ struct Tab {
     preview: viewer::Preview,
     /// extra cursors (anker, cursor) naast die van egui
     extra: Vec<(usize, usize)>,
+    /// typfouten (spellingcontrole)
+    typos: spellui::TypoState,
 }
 
 impl Tab {
@@ -656,6 +701,7 @@ impl Tab {
             view: viewer::View::Both,
             preview: viewer::Preview::default(),
             extra: Vec::new(),
+            typos: Default::default(),
         }
     }
     fn title(&self) -> String {
@@ -824,6 +870,8 @@ enum Bottom {
     Todo,
     Http,
     Tests,
+    Database,
+    Deploy,
 }
 
 /// Laatste HTTP-verzoek en antwoord.
@@ -1104,6 +1152,9 @@ enum TreeAct {
     CopyPath(PathBuf),
     Reveal(PathBuf),
     TermHere(PathBuf),
+    /// (server, pad)
+    Upload(String, PathBuf),
+    Download(String, PathBuf),
 }
 
 struct SuosStorm {
@@ -1175,6 +1226,14 @@ struct SuosStorm {
     allow_close: bool,
     /// bijwerken via GitHub Releases
     upd: updates::UpdState,
+    /// spellingcontrole van het systeem (pas bij eerste gebruik aangemaakt)
+    speller: Option<spell::Speller>,
+    /// databasevenster
+    db: dbui::DbState,
+    /// paneel Deployment
+    deploy: deployui::DeployState,
+    /// venster voor browserdebuggen open
+    browser_dlg: bool,
     /// laatste controle op wijzigingen van buitenaf
     disk_checked: Instant,
     window_focused: bool,
@@ -1768,6 +1827,10 @@ impl SuosStorm {
             focus_editor: false,
             allow_close: false,
             upd: Default::default(),
+            speller: None,
+            db: Default::default(),
+            deploy: Default::default(),
+            browser_dlg: false,
             disk_checked: Instant::now(),
             window_focused: true,
             shift_down: false,
@@ -2104,6 +2167,7 @@ impl SuosStorm {
                 }
                 push_recent(&mut self.persist.recent_files, &path, 40);
                 self.set_status(format!("Opgeslagen: {}", path.display()), false);
+                self.deploy.saved.push(path.clone());
                 self.lsp_sync(Some(idx));
                 self.lsp.did_save(&path);
                 self.git.refreshed = None; // status snel opnieuw ophalen
@@ -2350,6 +2414,10 @@ impl SuosStorm {
             Action::SplitEditor => self.toggle_split(),
             Action::RunTests => self.run_tests(ctx, String::new()),
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
+            Action::ToggleDatabase => self.toggle_bottom(Bottom::Database),
+            Action::RunSql => self.run_sql(ctx),
+            Action::ToggleDeploy => self.toggle_bottom(Bottom::Deploy),
+            Action::UploadFile => self.upload_current(ctx),
             Action::CompareWithFile => {
                 if let (Some(t), Some(mut d)) = (self.tabs.get(self.active), self.file_dialog()) {
                     if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()).or(self.root.as_deref()) {
@@ -2528,6 +2596,7 @@ impl SuosStorm {
             }
             Action::DebugFile
             | Action::DebugAttachNode
+            | Action::DebugBrowser
             | Action::DebugListen
             | Action::DebugResume
             | Action::DebugStepOver
@@ -2582,6 +2651,7 @@ impl SuosStorm {
                     self.set_status(format!("Koppelen aan Node.js op poort {port}…"), false);
                 }
             }
+            Action::DebugBrowser => self.browser_dlg = true,
             Action::DebugListen => {
                 if self.dbg.listening() {
                     self.dbg.stop_listening();
@@ -2636,6 +2706,11 @@ impl SuosStorm {
             self.dbg.allow_remote = self.persist.debug_remote;
         }
         self.dbg.maps = self.persist.debug_maps.clone();
+        let web = self.persist.browser_web_root.trim().trim_matches(['/', '\\']);
+        self.dbg.js_roots = sourcemap::Roots {
+            project: self.root.clone(),
+            web: self.root.as_ref().map(|r| if web.is_empty() { r.clone() } else { r.join(web) }),
+        };
         self.dbg.stop_at_first_line = self.persist.debug_first_line;
         self.dbg.bp_opts = self.persist.bp_opts.iter().map(|(p, l, o)| ((debug::key(p), *l), o.clone())).collect();
         if self.dbg.watches != self.persist.watches {
@@ -2697,11 +2772,18 @@ impl SuosStorm {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         // TypeScript: Node 22.18+/23.6+ haalt de types zelf weg (regelnummers blijven gelijk)
         let is_node = matches!(ext.as_str(), "js" | "mjs" | "cjs" | "ts" | "mts" | "cts");
+        if ext == "py" || ext == "pyw" {
+            if self.dbg.session() {
+                self.set_status("Er loopt al een debugsessie — stop die eerst (Ctrl+F2)", true);
+                return;
+            }
+            return self.debug_python(ctx, &path);
+        }
         if !is_node && !matches!(ext.as_str(), "php" | "phtml" | "inc") {
             let msg = if matches!(ext.as_str(), "ts" | "mts" | "cts" | "tsx") {
-                "TypeScript debuggen kan nog niet direct; debug de gecompileerde .js of koppel aan een Node-proces"
+                "TSX debuggen kan niet direct; debug de gecompileerde .js (met source map) of koppel aan een Node-proces"
             } else {
-                "Debuggen werkt voor PHP (Xdebug) en JavaScript (Node.js)"
+                "Debuggen werkt voor PHP (Xdebug), JavaScript/TypeScript (Node.js) en Python (debugpy)"
             };
             self.set_status(msg, true);
             return;
@@ -2840,7 +2922,7 @@ impl SuosStorm {
                     act = Some(Action::DebugStop);
                 }
                 ui.separator();
-                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP- (Xdebug) of JavaScript-bestand (Node.js) debuggen") {
+                if b(ui, !self.dbg.session(), "Bestand debuggen", "Shift+F9: huidig PHP- (Xdebug), JavaScript/TypeScript- (Node.js) of Python-bestand (debugpy) debuggen") {
                     act = Some(Action::DebugFile);
                 }
                 let listen_lbl = if self.dbg.listening() { "Stop met luisteren" } else { "Luisteren (PHP)" };
@@ -2851,7 +2933,22 @@ impl SuosStorm {
                 if b(ui, !self.dbg.session(), "Node koppelen", &tip) {
                     act = Some(Action::DebugAttachNode);
                 }
+                if b(ui, !self.dbg.session(), "Browser", "JavaScript in Chrome/Edge debuggen (ook TypeScript, Vue, … via source maps)") {
+                    act = Some(Action::DebugBrowser);
+                }
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if self.dbg.session() {
+                        let kind = if self.dbg.is_python() {
+                            "Python"
+                        } else if self.dbg.is_browser() {
+                            "Browser"
+                        } else if self.dbg.is_node() {
+                            "Node.js"
+                        } else {
+                            "PHP"
+                        };
+                        ui.label(RichText::new(kind).small().color(th().text_dim));
+                    }
                     let n = self.persist.breakpoints.len();
                     if n > 0 && ui.small_button(format!("Breakpoints ({n})…")).on_hover_text("Ctrl+Shift+F8 op een regel: voorwaarde instellen").clicked() {
                         act = Some(Action::ShowBreakpoints);
@@ -3421,7 +3518,13 @@ impl SuosStorm {
                 lsp::Reply::CodeActions { uid, seq, actions } => {
                     if self.act_want == Some((uid, seq)) {
                         self.act_want = None;
-                        if actions.is_empty() {
+                        // eigen acties (spelling) die al openstaan blijven bovenaan
+                        let local_open = self.act_only.is_none() && self.actions.as_ref().map(|a| a.0 == uid).unwrap_or(false);
+                        if local_open {
+                            if let Some((_, items, _)) = &mut self.actions {
+                                items.extend(actions);
+                            }
+                        } else if actions.is_empty() {
                             let msg = if self.act_only.is_some() {
                                 "Geen refactorings op deze plek (selecteer eerst code; Variabele extraheren: Ctrl+Alt+V)"
                             } else {
@@ -3637,6 +3740,14 @@ impl SuosStorm {
 
     /// Alt+Enter: quick fixes en refactorings op de cursor of selectie.
     fn show_intentions(&mut self, ctx: &egui::Context) {
+        // eerst de eigen acties (spelling), die van de taalserver komen erbij
+        let local = self.spell_actions(ctx);
+        if !local.is_empty() {
+            if let Some(uid) = self.tabs.get(self.active).map(|t| t.uid) {
+                self.close_completion();
+                self.actions = Some((uid, local, 0));
+            }
+        }
         self.show_actions(ctx, None);
     }
 
@@ -3665,7 +3776,7 @@ impl SuosStorm {
             self.act_only = only;
         } else if only.is_some() {
             self.set_status("Geen refactorings: geen taalserver actief voor dit bestand (Variabele extraheren: Ctrl+Alt+V)", false);
-        } else {
+        } else if self.actions.as_ref().map(|a| a.0 != uid).unwrap_or(true) {
             self.set_status("Geen quick fixes: geen taalserver actief voor dit bestand", false);
         }
     }
@@ -3674,6 +3785,9 @@ impl SuosStorm {
     fn run_intention(&mut self, i: usize) {
         let Some((_, items, _)) = self.actions.take() else { return };
         let Some(a) = items.get(i) else { return };
+        if self.run_spell_action(&a.kind) {
+            return;
+        }
         if let Some(why) = &a.disabled {
             self.set_status(format!("‘{}’ kan nu niet: {why}", a.title), true);
             return;
@@ -4642,6 +4756,18 @@ impl SuosStorm {
                 }
             }
         }
+        // SQL: tabellen en (opgehaalde) kolommen van de verbinding
+        if !prefix.is_empty() && tab.lang == Lang::Sql {
+            let lp = prefix.to_lowercase();
+            for (w, kind) in self.db_words() {
+                if w.to_lowercase().starts_with(&lp) && !items.iter().any(|i| i.label == w) {
+                    let mut it = CompItem::word(w);
+                    it.badge = if kind == "tabel" { "T" } else { "c" };
+                    it.detail = kind.to_string();
+                    items.push(it);
+                }
+            }
+        }
         if !prefix.is_empty() {
             for w in edit::completions(&tab.text, &prefix, tab.lang.keywords(), 50) {
                 if !items.iter().any(|i| i.label == w || i.insert == w) {
@@ -5312,12 +5438,19 @@ impl SuosStorm {
             .get(self.active)
             .filter(|t| is_http_file(t.path.as_deref()) && ctx.memory(|m| m.has_focus(t.editor_id())))
             .is_some();
+        let sql_tab = self
+            .tabs
+            .get(self.active)
+            .filter(|t| t.lang == Lang::Sql && ctx.memory(|m| m.has_focus(t.editor_id())))
+            .is_some();
         let a = if k(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::T) {
             Some(Action::Refactor)
         } else if k(ca, Key::V) {
             Some(Action::ExtractVariable)
         } else if http_tab && k(ctrl, Key::Enter) {
             Some(Action::RunHttp)
+        } else if sql_tab && k(ctrl, Key::Enter) {
+            Some(Action::RunSql)
         } else if k(cs, Key::F10) {
             Some(Action::RunTests)
         } else if k(cs, Key::F8) {
@@ -5380,6 +5513,12 @@ impl SuosStorm {
             Some(Action::NextProblem)
         } else if k(alt, Key::Num6) {
             Some(Action::ToggleProblems)
+        } else if k(alt, Key::Num8) {
+            Some(Action::ToggleDatabase)
+        } else if k(alt, Key::Num9) {
+            Some(Action::ToggleDeploy)
+        } else if k(ctrl | alt | Modifiers::SHIFT, Key::U) {
+            Some(Action::UploadFile)
         } else if k(alt, Key::Num0) {
             Some(Action::ToggleGit)
         } else if k(ctrl, Key::S) {
@@ -5634,6 +5773,8 @@ impl SuosStorm {
                                 Some(Action::ToggleDebug),
                                 Some(Action::ToggleTodo),
                                 Some(Action::ToggleTests),
+                                Some(Action::ToggleDatabase),
+                                Some(Action::ToggleDeploy),
                                 None,
                                 Some(Action::SplitEditor),
                                 None,
@@ -5687,6 +5828,7 @@ impl SuosStorm {
                                 Some(Action::DebugFile),
                                 Some(Action::DebugListen),
                                 Some(Action::DebugAttachNode),
+                                Some(Action::DebugBrowser),
                                 Some(Action::ToggleBreakpoint),
                                 Some(Action::EditBreakpoint),
                                 Some(Action::ShowBreakpoints),
@@ -5700,6 +5842,8 @@ impl SuosStorm {
                                 None,
                                 Some(Action::RunTests),
                                 Some(Action::RunHttp),
+                                Some(Action::RunSql),
+                                Some(Action::UploadFile),
                             ],
                         );
                     });
@@ -5958,7 +6102,8 @@ impl SuosStorm {
                                 self.expanded.remove(&key);
                             }
                         }
-                        Self::tree_context(&r, &root, true, &mut acts);
+                        let key = root.display().to_string();
+                        Self::tree_context(&r, &root, true, &mut acts, self.persist.deploy.get(&key).map(|v| v.as_slice()).unwrap_or(&[]));
                         if root_open {
                             self.tree_dir(ui, &root, 1, &mut acts, false);
                         }
@@ -6025,7 +6170,7 @@ impl SuosStorm {
         resp
     }
 
-    fn tree_context(r: &egui::Response, path: &Path, is_dir: bool, acts: &mut Vec<TreeAct>) {
+    fn tree_context(r: &egui::Response, path: &Path, is_dir: bool, acts: &mut Vec<TreeAct>, targets: &[deploy::Target]) {
         r.context_menu(|ui| {
             let dir = if is_dir {
                 path.to_path_buf()
@@ -6062,6 +6207,7 @@ impl SuosStorm {
                 acts.push(TreeAct::TermHere(dir));
                 ui.close_menu();
             }
+            Self::deploy_tree_menu(targets, ui, path, is_dir, acts);
         });
     }
 
@@ -6088,7 +6234,8 @@ impl SuosStorm {
                     acts.push(TreeAct::Open(e.path.clone()));
                 }
             }
-            Self::tree_context(&r, &e.path, e.is_dir, acts);
+            let key = self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default();
+            Self::tree_context(&r, &e.path, e.is_dir, acts, self.persist.deploy.get(&key).map(|v| v.as_slice()).unwrap_or(&[]));
             if open {
                 self.tree_dir(ui, &e.path, depth + 1, acts, dim);
             }
@@ -6120,6 +6267,8 @@ impl SuosStorm {
                 self.set_status("Pad gekopieerd", false);
             }
             TreeAct::Reveal(p) => reveal_in_explorer(&p),
+            TreeAct::Upload(t, p) => self.deploy_upload(ctx, &t, vec![p]),
+            TreeAct::Download(t, p) => self.deploy_download(ctx, &t, p),
             TreeAct::TermHere(d) => {
                 self.term.cwd = d;
                 self.persist.show_bottom = true;
@@ -6259,6 +6408,15 @@ impl SuosStorm {
                         if self.http.req.is_some() || self.bottom == Bottom::Http {
                             ui.selectable_value(&mut self.bottom, Bottom::Http, "HTTP");
                         }
+                        if !self.targets().is_empty() || self.bottom == Bottom::Deploy {
+                            let l = if self.deploy.jobs.is_empty() { RichText::new("Deployment") } else { RichText::new("Deployment ⬆").color(th().info) };
+                            ui.selectable_value(&mut self.bottom, Bottom::Deploy, l);
+                        }
+                        if !self.persist.db_conns.is_empty() || self.bottom == Bottom::Database {
+                            let busy = self.db.live.values().any(|l| matches!(l.state, dbui::LiveState::Connected(_)));
+                            let l = if busy { RichText::new("Database ●").color(th().ok) } else { RichText::new("Database") };
+                            ui.selectable_value(&mut self.bottom, Bottom::Database, l);
+                        }
                         if self.tests.kind.is_some() || self.bottom == Bottom::Tests {
                             let (_, f, _) = testrun::summary(&self.tests.results);
                             let l = if self.tests.running.is_some() {
@@ -6299,6 +6457,8 @@ impl SuosStorm {
                     Bottom::Todo => self.todo_ui(ui),
                     Bottom::Http => self.http_ui(ui),
                     Bottom::Tests => self.tests_ui(ui),
+                    Bottom::Database => self.database_ui(ui),
+                    Bottom::Deploy => self.deploy_ui(ui),
                 }
             });
     }
@@ -8136,7 +8296,13 @@ impl SuosStorm {
         match self.tabs.get(idx).map(viewer::kind_of) {
             Some(viewer::Kind::Image) => self.image_ui(ui, idx),
             Some(viewer::Kind::Markdown | viewer::Kind::Svg) => self.preview_split_ui(ui, idx),
-            _ => self.editor_pane(ui, idx),
+            _ => {
+                if self.tabs[idx].lang == Lang::Sql {
+                    let ctx = ui.ctx().clone();
+                    self.sql_bar(ui, &ctx);
+                }
+                self.editor_pane(ui, idx)
+            }
         }
         ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().map(|p| rect.contains(p)).unwrap_or(false))
     }
@@ -8159,6 +8325,14 @@ impl SuosStorm {
         let focus_req = is_active && std::mem::take(&mut self.focus_editor);
         let font_key = self.persist.font_size.to_bits();
         let diags: Vec<lsp::Diag> = self.tab_diags(idx).into_iter().filter(|d| d.severity <= 3).collect();
+        let typos: Vec<(usize, usize, usize)> = {
+            let t = &self.tabs[idx];
+            if self.persist.spell_check && t.typos.rev == t.rev {
+                t.typos.list.iter().map(|x| (x.line, x.col, x.end_col)).collect()
+            } else {
+                Vec::new()
+            }
+        };
         let mut line_sev: HashMap<usize, u8> = HashMap::new();
         for d in &diags {
             let e = line_sev.entry(d.line).or_insert(9);
@@ -8497,6 +8671,15 @@ impl SuosStorm {
                             }
                             paint_squiggle(ui.painter(), gpos.x + x0, gpos.x + x1, y, sev_color(d.severity));
                         }
+                    }
+                    // typfouten (spelling)
+                    for &(l, c0, c1) in &typos {
+                        let Some(row) = galley.rows.get(l) else { continue };
+                        let y = gpos.y + row.rect.max.y - 1.5;
+                        if y < clip.top() - 4.0 || y > clip.bottom() + row_h || row.rect.height() < 0.5 {
+                            continue;
+                        }
+                        paint_squiggle(ui.painter(), gpos.x + col_x(row, c0), gpos.x + col_x(row, c1), y, th().typo);
                     }
 
                     // muispositie → (regel, utf16-kolom) voor hover en Ctrl+klik
@@ -9828,6 +10011,9 @@ impl SuosStorm {
                             }
                         });
                         ui.end_row();
+                        ui.label("Spelling");
+                        self.spell_settings_ui(ui);
+                        ui.end_row();
                         ui.label("Updates");
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut self.persist.auto_update, "Elke dag automatisch controleren");
@@ -10398,6 +10584,9 @@ impl SuosStorm {
         self.update_doc_highlight(ctx);
         self.poll_git(ctx);
         self.poll_updates();
+        self.update_typos(ctx);
+        self.poll_db();
+        self.poll_deploy(ctx);
         self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
@@ -10443,6 +10632,9 @@ impl SuosStorm {
         self.dialogs_ui(ctx);
         self.compare_ui(ctx);
         self.update_ui(ctx);
+        self.db_windows_ui(ctx);
+        self.deploy_windows_ui(ctx);
+        self.browser_debug_ui(ctx);
 
         if let Some(p) = self.pending_project.take() {
             if p.is_dir() {
@@ -10861,6 +11053,161 @@ mod tests {
 
     /// Elke actie staat één keer in de lijst, met een eigen naam en sneltoets.
     #[test]
+    fn spelling_typos_and_fixes() {
+        let mut h = Harness::new("spelling");
+        h.app.speller = Some(spell::Speller::fake(&["fuot", "ander"]));
+        h.open("a.js", "// dit is fuot en ander\nlet fuot = 1;\n");
+        h.frames(2);
+        let words: Vec<String> = h.app.tabs[0].typos.list.iter().map(|t| t.word.clone()).collect();
+        // alleen in commentaar, niet in code
+        assert_eq!(words, vec!["fuot".to_string(), "ander".to_string()]);
+        // Alt+Enter op de typfout: suggestie vervangt het woord
+        h.app.focus_editor = true;
+        h.select(12, 12);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::ALT);
+        let titles: Vec<String> = h.app.actions.as_ref().map(|a| a.1.iter().map(|x| x.title.clone()).collect()).unwrap_or_default();
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles[0].contains("voorbeeld") && titles[1].contains("woordenboek"), "{titles:?}");
+        h.app.run_intention(0);
+        assert_eq!(h.text(), "// dit is voorbeeld en ander\nlet fuot = 1;\n");
+        // na een pauze opnieuw nagekeken
+        h.app.tabs[0].typos.rev = 0;
+        h.frames(2);
+        let words: Vec<String> = h.app.tabs[0].typos.list.iter().map(|t| t.word.clone()).collect();
+        assert_eq!(words, vec!["ander".to_string()]);
+        // toevoegen aan het woordenboek
+        let c = h.text().find("ander").unwrap();
+        h.select(c + 1, c + 1);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::ALT);
+        let n = h.app.actions.as_ref().map(|a| a.1.len()).unwrap_or(0);
+        h.app.run_intention(n - 1);
+        assert_eq!(h.app.persist.spell_words, vec!["ander".to_string()]);
+        assert!(h.app.tabs[0].typos.list.is_empty());
+        h.app.tabs[0].typos.rev = 0;
+        h.frames(2);
+        assert!(h.app.tabs[0].typos.list.is_empty());
+        // uitzetten: geen golflijnen en geen acties
+        h.app.persist.spell_check = false;
+        assert!(h.app.spell_actions(&h.ctx.clone()).is_empty());
+    }
+
+    /// Deployment naar een lokale map: automatisch bij opslaan, vanuit de boom en de scripts.
+    #[test]
+    fn deployment_local_target() {
+        let mut h = Harness::new("deploy");
+        let root = h.dir.clone();
+        h.app.root = Some(root.clone());
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let dest = h.dir.join("..").join(format!("deploy_doel_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        std::fs::write(root.join("package.json"), r#"{"scripts": {"build": "vite build"}}"#).unwrap();
+        let key = root.display().to_string();
+        h.app.persist.deploy.insert(
+            key,
+            vec![deploy::Target { name: "lokaal".into(), protocol: deploy::Protocol::Local, remote_root: dest.display().to_string(), on_save: true, ..Default::default() }],
+        );
+        let wait = |h: &mut Harness| {
+            for _ in 0..200 {
+                h.frames(1);
+                if h.app.deploy.jobs.is_empty() && h.app.deploy.saved.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // opslaan → automatisch uploaden
+        h.open("src/a.php", "<?php echo 1;");
+        h.app.tabs[0].dirty = true;
+        h.app.run_action(&h.ctx.clone(), Action::Save);
+        wait(&mut h);
+        assert_eq!(std::fs::read_to_string(dest.join("src").join("a.php")).unwrap(), "<?php echo 1;");
+        assert!(h.app.deploy.log.iter().any(|(l, e)| !e && l.starts_with("Geüpload")), "{:?}", h.app.deploy.log);
+        // hele project vanuit de boom (package.json komt mee)
+        h.app.apply_tree_act(&h.ctx.clone(), TreeAct::Upload("lokaal".into(), root.clone()));
+        wait(&mut h);
+        assert!(dest.join("package.json").exists());
+        // downloaden zet het serverbestand terug
+        std::fs::write(dest.join("src").join("a.php"), "<?php echo 2;").unwrap();
+        h.app.apply_tree_act(&h.ctx.clone(), TreeAct::Download("lokaal".into(), root.join("src").join("a.php")));
+        wait(&mut h);
+        assert_eq!(h.app.tabs[0].text, "<?php echo 2;");
+        // paneel met scripts tekent zonder fouten
+        h.app.run_action(&h.ctx.clone(), Action::ToggleDeploy);
+        h.app.deploy.view = deployui::View::Scripts;
+        h.frames(2);
+        assert_eq!(h.app.deploy.scripts.as_ref().map(|s| s.len()), Some(1));
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    /// Databasevenster met een echte SQLite-database: verbinden, SQL uit een .sql-bestand
+    /// (Ctrl+Enter), structuur en aanvullen.
+    #[test]
+    #[cfg(feature = "database")]
+    fn database_window() {
+        let mut h = Harness::new("database");
+        let file = h.dir.join("winkel.sqlite");
+        h.app.persist.db_conns.push(db::ConnCfg { name: "winkel".into(), file: file.display().to_string(), ..db::ConnCfg::new(db::Driver::Sqlite) });
+        h.open("q.sql", "CREATE TABLE product (id INTEGER PRIMARY KEY, naam TEXT);\nINSERT INTO product (naam) VALUES ('appel'), ('peer');\nSELECT naam FROM product ORDER BY id;\n");
+        h.app.focus_editor = true;
+        h.frames(2);
+        let wait = |h: &mut Harness| {
+            for _ in 0..200 {
+                h.frames(1);
+                let busy = h.app.db.live.values().any(|l| matches!(l.state, dbui::LiveState::Connecting)) || h.app.db.live.get("winkel").map(|l| l.busy_or_queued()).unwrap_or(false);
+                if !busy {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // alles selecteren en uitvoeren: drie opdrachten na elkaar
+        let n = h.text().chars().count();
+        h.select(0, n);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::COMMAND);
+        wait(&mut h);
+        assert!(h.app.persist.show_bottom && h.app.bottom == Bottom::Database);
+        let r = h.app.db.result.clone().unwrap().unwrap();
+        assert_eq!(r.columns, vec!["naam"]);
+        assert_eq!(r.rows, vec![vec![Some("appel".to_string())], vec![Some("peer".to_string())]]);
+        // de tabel staat in de boom (na CREATE opnieuw opgehaald)
+        wait(&mut h);
+        let tables: Vec<String> = match &h.app.db.live["winkel"].tables {
+            Some(Ok(t)) => t.iter().map(|t| t.name.clone()).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(tables, vec!["product".to_string()]);
+        // alleen de opdracht onder de cursor
+        h.app.tabs[0].text = "SELECT count(*) AS n FROM product;\nSELECT 1;\n".into();
+        h.app.tabs[0].rev += 1;
+        h.frames(1);
+        h.select(5, 5);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::COMMAND);
+        wait(&mut h);
+        let r = h.app.db.result.clone().unwrap().unwrap();
+        assert_eq!(r.rows, vec![vec![Some("2".to_string())]]);
+        // fout wordt getoond
+        h.app.db_run(&h.ctx.clone(), "winkel", vec!["SELECT * FROM bestaat_niet".into()]);
+        wait(&mut h);
+        assert!(h.app.db.result.as_ref().unwrap().is_err());
+        // aanvullen met tabelnamen
+        h.app.tabs[0].text = "SELECT * FROM pro".into();
+        h.app.tabs[0].rev += 1;
+        h.frames(1);
+        h.select(17, 17);
+        h.frames(1);
+        h.app.rebuild_completion(&h.ctx.clone(), true);
+        let labels: Vec<String> = h.app.completion.as_ref().map(|c| c.items.iter().map(|i| i.label.clone()).collect()).unwrap_or_default();
+        assert!(labels.contains(&"product".to_string()), "{labels:?}");
+        // verbreken
+        h.app.db_disconnect("winkel");
+        assert!(matches!(h.app.db.live["winkel"].state, dbui::LiveState::Off));
+    }
+
+    #[test]
     fn actions_are_consistent() {
         let mut labels = HashSet::new();
         let mut keys: HashMap<&str, Action> = HashMap::new();
@@ -11011,7 +11358,7 @@ mod tests {
         h.open("a.php", "<?php\nfunction f() {\n    return 1;\n}\n// TODO iets\n");
         h.open("b.js", "const a = [1, 2];\n");
         let skip = [
-            Action::Quit, Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugListen,
+            Action::Quit, Action::RunFile, Action::PhpServer, Action::DebugFile, Action::DebugAttachNode, Action::DebugBrowser, Action::DebugListen,
             Action::RunTests, Action::GitInit, Action::GitPush, Action::GitPull,
         ];
         // waakhond: blijft een actie hangen (bijv. op een venster), dan stopt de test met de naam
