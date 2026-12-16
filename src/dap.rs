@@ -539,6 +539,8 @@ mod tests {
         let sp = script.display().to_string();
         let server = thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
+            // nooit eeuwig wachten: zonder antwoord van de client stopt de server (en `join`)
+            s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
             let mut w = s.try_clone().unwrap();
             let mut r = BufReader::new(s);
             let mut seq = 100;
