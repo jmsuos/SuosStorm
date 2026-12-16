@@ -11220,6 +11220,12 @@ mod tests {
         }
         let name = h.app.persist.buddy.clone().expect("maatje uitgekomen").name;
         assert!(!name.is_empty());
+        // invoerveld en maatje naast elkaar, zonder dat het invoerveld wordt platgedrukt
+        h.frames(2);
+        let input = h.ctx.read_response(Id::new(claudeui::INPUT_ID)).expect("invoerveld").rect;
+        let sprite = h.ctx.read_response(Id::new("buddy_sprite")).expect("maatje").rect;
+        assert!(input.width() > 150.0, "invoerveld te smal: {input:?}");
+        assert!(sprite.left() >= input.right() - 1.0, "maatje overlapt invoer: {input:?} {sprite:?}");
         assert!(h.app.buddy_system().is_some_and(|s| s.contains(&name)));
         send(&mut h, "/buddy off");
         assert!(h.app.persist.buddy_muted && h.app.buddy_system().is_none());
