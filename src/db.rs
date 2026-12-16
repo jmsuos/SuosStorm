@@ -273,7 +273,7 @@ mod sqlite {
                 let n = stmt.execute([]).map_err(|e| e.to_string())?;
                 return Ok(QueryResult { affected: Some(n as u64), ..Default::default() });
             }
-            let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let columns: Vec<String> = stmt.column_names().map(|s| s.to_string()).collect();
             let mut rows = Vec::new();
             let mut truncated = false;
             let mut q = stmt.query([]).map_err(|e| e.to_string())?;

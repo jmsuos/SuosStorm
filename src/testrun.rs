@@ -286,7 +286,7 @@ tests/RekenTest.php:22</failure>
         std::fs::write(dir.join("phpunit.xml"), "<phpunit/>").unwrap();
         assert_eq!(detect(&dir), Some(Kind::PhpUnit));
         let c = command(Kind::PhpUnit, &dir, Path::new("r.xml"), "testDelen");
-        assert_eq!(c, "phpunit --colors=always --log-junit \"r.xml\" --filter \"testDelen\"");
+        assert_eq!(c, format!("phpunit --colors=always --log-junit {} --filter {}", crate::terminal::quote("r.xml"), crate::terminal::quote("testDelen")));
         assert_eq!(command(Kind::Cargo, &dir, Path::new("x"), ""), "cargo test");
         let _ = std::fs::remove_dir_all(&dir);
     }
