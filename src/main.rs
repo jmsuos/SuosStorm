@@ -11200,7 +11200,7 @@ mod tests {
         h.app.persist.show_claude = true;
         h.app.claude.focus = true;
         h.frames(2);
-        let mut send = |h: &mut Harness, t: &str| {
+        let send = |h: &mut Harness, t: &str| {
             h.events.push(egui::Event::Text(t.into()));
             h.frames(1);
             h.key(Key::Enter, Modifiers::NONE);
