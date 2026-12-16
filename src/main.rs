@@ -939,7 +939,7 @@ impl Term {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Bottom {
     Terminal,
     Find,
@@ -6550,6 +6550,13 @@ impl SuosStorm {
                     Bottom::Database => self.database_ui(ui),
                     Bottom::Deploy => self.deploy_ui(ui),
                 }
+                // De rest van het paneel opvullen: egui bewaart de hoogte van de inhoud als
+                // paneelhoogte, dus een tabblad dat het paneel niet vult (de terminal, Git
+                // zonder repository, …) liet het paneel terugzakken.
+                let rest = ui.available_height();
+                if rest > 0.0 {
+                    ui.add_space(rest);
+                }
             });
     }
 
@@ -11017,6 +11024,38 @@ mod tests {
 
         fn text(&self) -> &str {
             &self.app.tabs[self.app.active].text
+        }
+    }
+
+    /// Het onderpaneel moet in elk tabblad zijn versleepte hoogte houden.
+    #[test]
+    fn bottom_panel_keeps_dragged_height() {
+        use Bottom::*;
+        for view in [Terminal, Find, Problems, Git, Debug, Todo, Http, Tests, Database, Deploy] {
+            let mut h = Harness::new(&format!("paneel_{view:?}"));
+            h.app.persist.show_bottom = true;
+            h.app.bottom = view;
+            h.frames(3);
+            let state = |h: &Harness| egui::containers::panel::PanelState::load(&h.ctx, Id::new("bottom")).unwrap().rect;
+            let before = state(&h);
+            let edge = pos2(before.center().x, before.top());
+            let to = pos2(edge.x, edge.y - 200.0);
+            h.events.push(egui::Event::PointerMoved(edge));
+            h.frames(1);
+            h.events.push(egui::Event::PointerButton { pos: edge, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            h.frames(1);
+            for i in 1..=10 {
+                h.events.push(egui::Event::PointerMoved(edge + (to - edge) * (i as f32 / 10.0)));
+                h.frames(1);
+            }
+            h.events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+            h.frames(2);
+            let dragged = state(&h).height();
+            assert!(dragged > before.height() + 150.0, "{view:?}: slepen had geen effect ({} → {dragged})", before.height());
+            // De terminal hertekent steeds; de hoogte mag daarbij niet langzaam terugzakken.
+            h.frames(30);
+            let after = state(&h).height();
+            assert!((after - dragged).abs() < 0.5, "{view:?}: hoogte zakt terug ({dragged} → {after})");
         }
     }
 
