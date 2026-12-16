@@ -71,6 +71,8 @@ pub struct Request {
     pub mode: Mode,
     /// model-alias of -id; leeg = standaard van Claude Code
     pub model: String,
+    /// extra systeemprompt (`--append-system-prompt`), bijv. over het `/buddy`-maatje
+    pub system: Option<String>,
 }
 
 /// Opdrachtregelargumenten voor een beurt (de prompt gaat via stdin).
@@ -95,6 +97,10 @@ pub fn args(r: &Request) -> Vec<String> {
     if !m.is_empty() {
         a.push("--model".into());
         a.push(m.into());
+    }
+    if let Some(sys) = r.system.as_deref().filter(|s| !s.is_empty()) {
+        a.push("--append-system-prompt".into());
+        a.push(sys.into());
     }
     a
 }
@@ -464,6 +470,8 @@ pub enum Item {
     Tool(Tool),
     Error(String),
     Summary(Summary),
+    /// kaart van het `/buddy`-maatje
+    Buddy,
 }
 
 /// Het gesprek in het paneel.
@@ -626,6 +634,7 @@ mod tests {
             session: None,
             mode: Mode::AcceptEdits,
             model: String::new(),
+            system: None,
         };
         let a = args(&r);
         assert!(a.contains(&"stream-json".to_string()));
