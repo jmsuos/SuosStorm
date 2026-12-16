@@ -8,7 +8,7 @@
 <br>
 Eén programma van een paar megabyte: geen Java, geen Electron, geen webview.
 
-[![Versie](https://img.shields.io/badge/versie-1.1.0-ff2a6d?style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases)
+[![Versie](https://img.shields.io/badge/versie-1.2.0-ff2a6d?style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases)
 [![Rust](https://img.shields.io/badge/Rust-egui%200.29-f74c00?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/emilk/egui)
 [![Licentie](https://img.shields.io/badge/licentie-MIT-05d9e8?style=for-the-badge)](LICENSE)
 <br>
