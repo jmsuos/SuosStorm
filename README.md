@@ -134,7 +134,7 @@ git push origin v1.0.0
 
 of maak op GitHub een release aan met een nieuwe tag `v…`. Bij elke andere run staan de builds als download bij de run (*Actions → run → Artifacts*).
 
-**Ondertekenen** (optioneel, aanbevolen): maak een sleutelpaar met `openssl genpkey -algorithm ed25519 -out release.pem` en `openssl pkey -in release.pem -pubout`. Zet de privésleutel als geheim `UPDATE_SIGNING_KEY` in de repository en de publieke sleutel in `installer/signing-keys.pem`. Vanaf die versie installeert de updater alleen nog ondertekende releases.
+**Ondertekenen:** releases worden ondertekend met een Ed25519-sleutel. De privésleutel staat alleen in het repositorygeheim `UPDATE_SIGNING_KEY`; de publieke sleutel staat in `installer/signing-keys.pem` en is ingebouwd in SuosStorm, dat daarom alleen nog ondertekende updates installeert. Een release op een tag zonder dat geheim faalt. Nieuwe sleutel (bijv. als het geheim kwijt is): maak een paar met `openssl genpkey -algorithm ed25519 -out release.pem` en `openssl pkey -in release.pem -pubout`, *voeg* de publieke sleutel toe aan `installer/signing-keys.pem` (de oude laten staan, zodat bestaande installaties de eerste release met de nieuwe sleutel nog vertrouwen — die moet dan nog met de oude sleutel ondertekend zijn, of gebruikers updaten één keer handmatig) en vervang het geheim.
 
 **Let op:** de updater haalt releases op zonder in te loggen. Bij een privérepository ziet hij daarom geen releases; bijwerken vanuit de app werkt dan pas als de repository (of een aparte repository voor de releases) openbaar is.
 
