@@ -37,6 +37,7 @@ Eén programma: geen Java, geen Electron en geen webview. De app rendert met Ope
 | **Meerdere cursors** | `Alt+klik` zet een extra cursor, `Alt+slepen` maakt een kolomselectie. `Alt+J` selecteert het woord onder de cursor en daarna steeds het volgende voorkomen, `Alt+Shift+J` haalt het laatste weer weg, `Ctrl+Alt+Shift+J` selecteert alle voorkomens. Typen, Backspace/Delete, Enter, Tab, pijltjes, Home/End, knippen, kopiëren en plakken werken bij alle cursors (plak je evenveel regels als er cursors zijn, dan krijgt elke cursor één regel). `Esc` of een gewone klik gaat terug naar één cursor. |
 | **Live templates en Emmet** | Typ een afkorting en druk op `Tab`: `fore`, `forek`, `pubf`, `con`, `try` (PHP), `log`, `fn`, `for`, `fof` (JavaScript/TypeScript), `def`, `main` (Python), `test`, `pln` (Rust). `Tab` springt daarna langs de invulplekken; een plek die vaker voorkomt (zoals `i` in `for`) vul je in één keer in. `Ctrl+J` toont de templates voor de taal; ze staan ook in de aanvullijst. Eigen templates maak je in *Bestand → Live templates…*. In HTML (en in PHP-bestanden buiten `<?php ?>`) klapt `Tab` Emmet-afkortingen uit, zoals `!`, `ul>li.item$*3`, `a[href=/]{Home}` of `(dt+dd)*2`; in CSS onder meer `m10-20`, `w100p`, `df`, `posa`, `jcsb` en `c#f`. |
 | **Sneltoetsen aanpassen** | *Bestand → Sneltoetsen aanpassen…* (of de knop in *Instellingen*): per actie een andere toets kiezen, weghalen of terugzetten. Dubbel gebruikte toetsen worden gemeld; de oude toets van een aangepaste actie doet niets meer. Menu's, *Overal zoeken* en `F1` tonen de eigen toetsen. |
+| **Database** | Paneel *Database* (`Alt+8`): verbindingen met MySQL/MariaDB (optioneel via TLS), PostgreSQL en SQLite, met hun tabellen, views en kolommen (type, `not null`, primaire sleutel). In een `.sql`-bestand kies je de verbinding in de balk boven de editor; `Ctrl+Enter` voert de opdracht onder de cursor uit, of alle opdrachten in de selectie na elkaar. Het resultaat staat als tabel in het paneel (eerste 1000 rijen, `NULL` apart gemarkeerd): cel aanklikken en `Ctrl+C`, kopiëren als tab-gescheiden tekst of opslaan als CSV. Dubbelklik op een tabel toont de inhoud. Aanvullen kent de tabel- en kolomnamen. Wachtwoorden worden niet opgeslagen: SuosStorm vraagt ze één keer per sessie. PostgreSQL werkt (nog) zonder TLS. |
 | **Spellingcontrole** | Typfouten in commentaar, strings en tekstbestanden (Markdown, platte tekst) krijgen een groene golflijn, zoals in PhpStorm. Woorden in code (`getUserName`) worden in delen nagekeken; URL's, paden, e-mailadressen, afkortingen in hoofdletters en woorden met cijfers worden overgeslagen. `Alt+Enter` op een typfout geeft suggesties en *Toevoegen aan het woordenboek*. Gebruikt de spellingcontrole van het systeem: op Windows de ingebouwde controle (Nederlands en Engels, als die talen geïnstalleerd zijn), op macOS die van macOS, op Linux `hunspell` (`sudo apt install hunspell hunspell-nl hunspell-en-us`). Aan/uit en je eigen woorden staan in *Instellingen*. |
 | **Bladwijzers en TODO** | `F11` zet een bladwijzer op de regel (balkje in de kantlijn), `Shift+F11` of `*` in *Overal zoeken* toont ze. Het paneel *TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. |
 | **Sessie** | Laatste project, open tabs, venstergrootte en instellingen worden onthouden. Bij afsluiten met niet-opgeslagen werk krijg je eerst een vraag. |
@@ -176,6 +177,7 @@ of maak op GitHub een release aan met een nieuwe tag `v…`. Bij elke andere run
 | Uitvoeren / stoppen | `Shift+F10` / `Ctrl+F2` |
 | Tests uitvoeren | `Ctrl+Shift+F10` |
 | HTTP-verzoek uitvoeren (in .http) | `Ctrl+Enter` |
+| SQL uitvoeren (in .sql) / databasepaneel | `Ctrl+Enter` / `Alt+8` |
 | Instellingen | `Ctrl+Alt+S` |
 | Alle sneltoetsen | `F1` |
 
@@ -201,6 +203,8 @@ src/
   testrun.rs    testframework herkennen, JUnit-XML en cargo-uitvoer lezen
   theme.rs      thema's (alle kleuren) en contrastcontrole
   deco.rs       decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
+  db.rs         databaseverbindingen (SQLite, MySQL/MariaDB, PostgreSQL) op een eigen draad, SQL splitsen, CSV
+  dbui.rs       UI: paneel Database, verbindingsvenster, balk boven .sql-bestanden
   spell.rs      spellingcontrole: woorden uit commentaar/strings, systeemcontrole per platform
   spellui.rs    UI: typfouten zoeken, golflijn, Alt+Enter-suggesties
   update.rs     bijwerken via GitHub Releases: controleren, downloaden, SHA256SUMS en handtekening, vervangen
@@ -220,4 +224,4 @@ build.rs        versie (VERSION / SUOS_VERSION) en huisstijl: schaalt assets/Suo
 
 ## Wat (nog) niet
 
-SuosStorm is een lichte editor en geen volledige PhpStorm. Refactorings zoals verplaatsen of methode extraheren komen alleen van de taalserver (*Refactorings van de taalserver…*); zelf kent SuosStorm alleen hernoemen en variabele extraheren. Er is geen databasevenster. De debugger ondersteunt PHP (Xdebug) en JavaScript/TypeScript (Node.js); bronkaarten (bijv. gebundelde code of TypeScript met `enum`), browser-JavaScript en Python zitten er nog niet in.
+SuosStorm is een lichte editor en geen volledige PhpStorm. Refactorings zoals verplaatsen of methode extraheren komen alleen van de taalserver (*Refactorings van de taalserver…*); zelf kent SuosStorm alleen hernoemen en variabele extraheren. Het databasevenster toont en bevraagt gegevens, maar heeft (nog) geen bewerkbare tabellen, schema-ontwerper of SSH-tunnel. De debugger ondersteunt PHP (Xdebug) en JavaScript/TypeScript (Node.js); bronkaarten (bijv. gebundelde code of TypeScript met `enum`), browser-JavaScript en Python zitten er nog niet in.

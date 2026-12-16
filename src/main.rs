@@ -4,6 +4,8 @@
 
 mod cdp;
 mod cursors;
+mod db;
+mod dbui;
 mod deco;
 mod debug;
 mod edit;
@@ -181,6 +183,10 @@ struct Persist {
     spell_check: bool,
     /// eigen woorden (spelling)
     spell_words: Vec<String>,
+    /// databaseverbindingen (zonder wachtwoorden)
+    db_conns: Vec<db::ConnCfg>,
+    /// verbinding voor .sql-bestanden
+    db_active: Option<String>,
     /// laatste controle op updates (Unix-seconden)
     update_checked: u64,
 }
@@ -223,6 +229,8 @@ impl Default for Persist {
             auto_update: true,
             spell_check: true,
             spell_words: Vec::new(),
+            db_conns: Vec::new(),
+            db_active: None,
             update_checked: 0,
         }
     }
@@ -329,6 +337,8 @@ enum Action {
     RunHttp,
     RunTests,
     ToggleTests,
+    ToggleDatabase,
+    RunSql,
     CompareWithFile,
     ExtractVariable,
     AddNextOccurrence,
@@ -363,7 +373,7 @@ const ALL_ACTIONS: &[Action] = &[
     Action::ParameterInfo, Action::ShowIntentions, Action::GotoSymbol, Action::LocalHistory,
     Action::ToggleBookmark, Action::ShowBookmarks, Action::ToggleTodo,
     Action::GitBlame, Action::GitLog, Action::GitFileHistory, Action::GitStash, Action::GitUnstash,
-    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests,
+    Action::EditBreakpoint, Action::ShowBreakpoints, Action::RunHttp, Action::RunTests, Action::ToggleTests, Action::ToggleDatabase, Action::RunSql,
     Action::CompareWithFile, Action::ExtractVariable, Action::Refactor, Action::SplitEditor,
     Action::AddNextOccurrence, Action::RemoveOccurrence, Action::SelectAllOccurrences,
     Action::InsertTemplate, Action::EditTemplates, Action::EditKeymap, Action::CheckUpdates,
@@ -463,6 +473,8 @@ impl Action {
             Action::RunHttp => "HTTP-verzoek uitvoeren",
             Action::RunTests => "Tests uitvoeren",
             Action::ToggleTests => "Testresultaten",
+            Action::ToggleDatabase => "Database",
+            Action::RunSql => "SQL uitvoeren",
             Action::CompareWithFile => "Vergelijken met bestand…",
             Action::ExtractVariable => "Variabele extraheren",
             Action::AddNextOccurrence => "Volgende voorkomen erbij selecteren",
@@ -516,6 +528,8 @@ impl Action {
             Action::NextProblem => "F2",
             Action::PrevProblem => "Shift+F2",
             Action::ToggleProblems => "Alt+6",
+            Action::ToggleDatabase => "Alt+8",
+            Action::RunSql => "Ctrl+Enter",
             Action::ToggleGit => "Alt+0",
             Action::GitCommit => "Ctrl+K",
             Action::GitPush => "Ctrl+Shift+K",
@@ -835,6 +849,7 @@ enum Bottom {
     Todo,
     Http,
     Tests,
+    Database,
 }
 
 /// Laatste HTTP-verzoek en antwoord.
@@ -1188,6 +1203,8 @@ struct SuosStorm {
     upd: updates::UpdState,
     /// spellingcontrole van het systeem (pas bij eerste gebruik aangemaakt)
     speller: Option<spell::Speller>,
+    /// databasevenster
+    db: dbui::DbState,
     /// laatste controle op wijzigingen van buitenaf
     disk_checked: Instant,
     window_focused: bool,
@@ -1782,6 +1799,7 @@ impl SuosStorm {
             allow_close: false,
             upd: Default::default(),
             speller: None,
+            db: Default::default(),
             disk_checked: Instant::now(),
             window_focused: true,
             shift_down: false,
@@ -2364,6 +2382,8 @@ impl SuosStorm {
             Action::SplitEditor => self.toggle_split(),
             Action::RunTests => self.run_tests(ctx, String::new()),
             Action::ToggleTests => self.toggle_bottom(Bottom::Tests),
+            Action::ToggleDatabase => self.toggle_bottom(Bottom::Database),
+            Action::RunSql => self.run_sql(ctx),
             Action::CompareWithFile => {
                 if let (Some(t), Some(mut d)) = (self.tabs.get(self.active), self.file_dialog()) {
                     if let Some(dir) = t.path.as_ref().and_then(|p| p.parent()).or(self.root.as_deref()) {
@@ -4673,6 +4693,18 @@ impl SuosStorm {
                 }
             }
         }
+        // SQL: tabellen en (opgehaalde) kolommen van de verbinding
+        if !prefix.is_empty() && tab.lang == Lang::Sql {
+            let lp = prefix.to_lowercase();
+            for (w, kind) in self.db_words() {
+                if w.to_lowercase().starts_with(&lp) && !items.iter().any(|i| i.label == w) {
+                    let mut it = CompItem::word(w);
+                    it.badge = if kind == "tabel" { "T" } else { "c" };
+                    it.detail = kind.to_string();
+                    items.push(it);
+                }
+            }
+        }
         if !prefix.is_empty() {
             for w in edit::completions(&tab.text, &prefix, tab.lang.keywords(), 50) {
                 if !items.iter().any(|i| i.label == w || i.insert == w) {
@@ -5343,12 +5375,19 @@ impl SuosStorm {
             .get(self.active)
             .filter(|t| is_http_file(t.path.as_deref()) && ctx.memory(|m| m.has_focus(t.editor_id())))
             .is_some();
+        let sql_tab = self
+            .tabs
+            .get(self.active)
+            .filter(|t| t.lang == Lang::Sql && ctx.memory(|m| m.has_focus(t.editor_id())))
+            .is_some();
         let a = if k(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::T) {
             Some(Action::Refactor)
         } else if k(ca, Key::V) {
             Some(Action::ExtractVariable)
         } else if http_tab && k(ctrl, Key::Enter) {
             Some(Action::RunHttp)
+        } else if sql_tab && k(ctrl, Key::Enter) {
+            Some(Action::RunSql)
         } else if k(cs, Key::F10) {
             Some(Action::RunTests)
         } else if k(cs, Key::F8) {
@@ -5411,6 +5450,8 @@ impl SuosStorm {
             Some(Action::NextProblem)
         } else if k(alt, Key::Num6) {
             Some(Action::ToggleProblems)
+        } else if k(alt, Key::Num8) {
+            Some(Action::ToggleDatabase)
         } else if k(alt, Key::Num0) {
             Some(Action::ToggleGit)
         } else if k(ctrl, Key::S) {
@@ -5665,6 +5706,7 @@ impl SuosStorm {
                                 Some(Action::ToggleDebug),
                                 Some(Action::ToggleTodo),
                                 Some(Action::ToggleTests),
+                                Some(Action::ToggleDatabase),
                                 None,
                                 Some(Action::SplitEditor),
                                 None,
@@ -5731,6 +5773,7 @@ impl SuosStorm {
                                 None,
                                 Some(Action::RunTests),
                                 Some(Action::RunHttp),
+                                Some(Action::RunSql),
                             ],
                         );
                     });
@@ -6290,6 +6333,11 @@ impl SuosStorm {
                         if self.http.req.is_some() || self.bottom == Bottom::Http {
                             ui.selectable_value(&mut self.bottom, Bottom::Http, "HTTP");
                         }
+                        if !self.persist.db_conns.is_empty() || self.bottom == Bottom::Database {
+                            let busy = self.db.live.values().any(|l| matches!(l.state, dbui::LiveState::Connected(_)));
+                            let l = if busy { RichText::new("Database ●").color(th().ok) } else { RichText::new("Database") };
+                            ui.selectable_value(&mut self.bottom, Bottom::Database, l);
+                        }
                         if self.tests.kind.is_some() || self.bottom == Bottom::Tests {
                             let (_, f, _) = testrun::summary(&self.tests.results);
                             let l = if self.tests.running.is_some() {
@@ -6330,6 +6378,7 @@ impl SuosStorm {
                     Bottom::Todo => self.todo_ui(ui),
                     Bottom::Http => self.http_ui(ui),
                     Bottom::Tests => self.tests_ui(ui),
+                    Bottom::Database => self.database_ui(ui),
                 }
             });
     }
@@ -8167,7 +8216,13 @@ impl SuosStorm {
         match self.tabs.get(idx).map(viewer::kind_of) {
             Some(viewer::Kind::Image) => self.image_ui(ui, idx),
             Some(viewer::Kind::Markdown | viewer::Kind::Svg) => self.preview_split_ui(ui, idx),
-            _ => self.editor_pane(ui, idx),
+            _ => {
+                if self.tabs[idx].lang == Lang::Sql {
+                    let ctx = ui.ctx().clone();
+                    self.sql_bar(ui, &ctx);
+                }
+                self.editor_pane(ui, idx)
+            }
         }
         ui.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().map(|p| rect.contains(p)).unwrap_or(false))
     }
@@ -10450,6 +10505,7 @@ impl SuosStorm {
         self.poll_git(ctx);
         self.poll_updates();
         self.update_typos(ctx);
+        self.poll_db();
         self.update_blame(ctx);
         self.handle_debug(ctx);
         if !self.tabs.is_empty() {
@@ -10495,6 +10551,7 @@ impl SuosStorm {
         self.dialogs_ui(ctx);
         self.compare_ui(ctx);
         self.update_ui(ctx);
+        self.db_windows_ui(ctx);
 
         if let Some(p) = self.pending_project.take() {
             if p.is_dir() {
@@ -10951,6 +11008,72 @@ mod tests {
         // uitzetten: geen golflijnen en geen acties
         h.app.persist.spell_check = false;
         assert!(h.app.spell_actions(&h.ctx.clone()).is_empty());
+    }
+
+    /// Databasevenster met een echte SQLite-database: verbinden, SQL uit een .sql-bestand
+    /// (Ctrl+Enter), structuur en aanvullen.
+    #[test]
+    #[cfg(feature = "database")]
+    fn database_window() {
+        let mut h = Harness::new("database");
+        let file = h.dir.join("winkel.sqlite");
+        h.app.persist.db_conns.push(db::ConnCfg { name: "winkel".into(), file: file.display().to_string(), ..db::ConnCfg::new(db::Driver::Sqlite) });
+        h.open("q.sql", "CREATE TABLE product (id INTEGER PRIMARY KEY, naam TEXT);\nINSERT INTO product (naam) VALUES ('appel'), ('peer');\nSELECT naam FROM product ORDER BY id;\n");
+        h.app.focus_editor = true;
+        h.frames(2);
+        let wait = |h: &mut Harness| {
+            for _ in 0..200 {
+                h.frames(1);
+                let busy = h.app.db.live.values().any(|l| matches!(l.state, dbui::LiveState::Connecting)) || h.app.db.live.get("winkel").map(|l| l.busy_or_queued()).unwrap_or(false);
+                if !busy {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        // alles selecteren en uitvoeren: drie opdrachten na elkaar
+        let n = h.text().chars().count();
+        h.select(0, n);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::COMMAND);
+        wait(&mut h);
+        assert!(h.app.persist.show_bottom && h.app.bottom == Bottom::Database);
+        let r = h.app.db.result.clone().unwrap().unwrap();
+        assert_eq!(r.columns, vec!["naam"]);
+        assert_eq!(r.rows, vec![vec![Some("appel".to_string())], vec![Some("peer".to_string())]]);
+        // de tabel staat in de boom (na CREATE opnieuw opgehaald)
+        wait(&mut h);
+        let tables: Vec<String> = match &h.app.db.live["winkel"].tables {
+            Some(Ok(t)) => t.iter().map(|t| t.name.clone()).collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(tables, vec!["product".to_string()]);
+        // alleen de opdracht onder de cursor
+        h.app.tabs[0].text = "SELECT count(*) AS n FROM product;\nSELECT 1;\n".into();
+        h.app.tabs[0].rev += 1;
+        h.frames(1);
+        h.select(5, 5);
+        h.frames(1);
+        h.key(Key::Enter, Modifiers::COMMAND);
+        wait(&mut h);
+        let r = h.app.db.result.clone().unwrap().unwrap();
+        assert_eq!(r.rows, vec![vec![Some("2".to_string())]]);
+        // fout wordt getoond
+        h.app.db_run(&h.ctx.clone(), "winkel", vec!["SELECT * FROM bestaat_niet".into()]);
+        wait(&mut h);
+        assert!(h.app.db.result.as_ref().unwrap().is_err());
+        // aanvullen met tabelnamen
+        h.app.tabs[0].text = "SELECT * FROM pro".into();
+        h.app.tabs[0].rev += 1;
+        h.frames(1);
+        h.select(17, 17);
+        h.frames(1);
+        h.app.rebuild_completion(&h.ctx.clone(), true);
+        let labels: Vec<String> = h.app.completion.as_ref().map(|c| c.items.iter().map(|i| i.label.clone()).collect()).unwrap_or_default();
+        assert!(labels.contains(&"product".to_string()), "{labels:?}");
+        // verbreken
+        h.app.db_disconnect("winkel");
+        assert!(matches!(h.app.db.live["winkel"].state, dbui::LiveState::Off));
     }
 
     #[test]
