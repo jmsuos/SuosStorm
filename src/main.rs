@@ -597,6 +597,58 @@ impl Action {
     }
 }
 
+/// Tekstacties van het rechtermuisknopmenu in de editor.
+#[derive(Clone, Copy, PartialEq)]
+enum CtxPick {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+/// Inhoud van het rechtermuisknopmenu in de editor; kiest een `CtxPick` of voegt acties toe.
+fn editor_context_menu(
+    ui: &mut egui::Ui,
+    keys: &HashMap<String, String>,
+    has_sel: bool,
+    read_only: bool,
+    pick: &mut Option<CtxPick>,
+    acts: &mut Vec<Action>,
+) {
+    let mut text_item = |ui: &mut egui::Ui, label: &str, short: &str, on: bool, p: CtxPick| {
+        if ui.add_enabled(on, egui::Button::new(label).shortcut_text(short)).clicked() {
+            *pick = Some(p);
+            ui.close_menu();
+        }
+    };
+    text_item(ui, "Knippen", "Ctrl+X", has_sel && !read_only, CtxPick::Cut);
+    text_item(ui, "Kopiëren", "Ctrl+C", has_sel, CtxPick::Copy);
+    text_item(ui, "Plakken", "Ctrl+V", !read_only, CtxPick::Paste);
+    text_item(ui, "Alles selecteren", "Ctrl+A", true, CtxPick::SelectAll);
+    ui.separator();
+    let mut items: Vec<Action> = vec![
+        Action::GotoDefinition,
+        Action::GotoImplementation,
+        Action::FindUsages,
+        Action::QuickDoc,
+        Action::ShowIntentions,
+    ];
+    if !read_only {
+        items.extend([Action::RenameSymbol, Action::Refactor]);
+        if has_sel {
+            items.push(Action::ExtractVariable);
+        }
+        items.extend([Action::FormatCode, Action::ToggleComment]);
+    }
+    for a in items {
+        let b = egui::Button::new(a.label()).shortcut_text(keymap::effective(keys, a));
+        if ui.add(b).clicked() {
+            acts.push(a);
+            ui.close_menu();
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Op {
     Duplicate,
@@ -1267,6 +1319,8 @@ struct SuosStorm {
     brand: Brand,
     /// gebied van de afbeeldingsviewer in het vorige frame (Ctrl+scrollwiel zoomt daar de afbeelding)
     zoom_rect: Option<Rect>,
+    /// Gebied van de tekst van de laatst getekende editor (zonder kantlijn).
+    editor_rect: Rect,
     /// afbeeldingen in het Markdown-voorbeeld: pad → texture (None = niet te laden)
     md_images: HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// Alt+klik of Alt+slepen (kolomselectie) die bezig is
@@ -1856,6 +1910,7 @@ impl SuosStorm {
             dbg_run: None,
             brand: Brand::load(egui_ctx),
             zoom_rect: None,
+            editor_rect: Rect::NOTHING,
             md_images: HashMap::new(),
             col_drag: None,
             tpl: None,
@@ -8437,6 +8492,10 @@ impl SuosStorm {
         // .http-bestand: verzoek onder de cursor
         let http_req = if is_active && is_http_file(self.tabs[idx].path.as_deref()) { http::request_at(&self.tabs[idx].text, conflict_line) } else { None };
         let mut run_http = false;
+        // Rechtermuisknopmenu: gekozen onderdeel (tekstacties) en acties voor `pending`
+        let mut ctx_pick: Option<CtxPick> = None;
+        let mut ctx_actions: Vec<Action> = Vec::new();
+        let ctx_keys = self.persist.keys.clone();
         let tab = &mut self.tabs[idx];
         let id = tab.editor_id();
         let uid = tab.uid;
@@ -8538,6 +8597,20 @@ impl SuosStorm {
                     if let Some(r) = out.state.cursor.char_range() {
                         new_sel = Some((r.secondary.index, r.primary.index));
                     }
+                    // Rechtsklik binnen de selectie: selectie behouden (egui klapt die anders in)
+                    let (rpress, rpos) = ui.input(|i| (i.pointer.button_pressed(egui::PointerButton::Secondary), i.pointer.interact_pos()));
+                    if let (true, Some(rp), true) = (rpress, rpos, out.response.hovered()) {
+                        let at = out.galley.cursor_from_pos(rp - out.galley_pos).ccursor.index;
+                        let (lo, hi) = (old_sel.0.min(old_sel.1), old_sel.0.max(old_sel.1));
+                        if lo < hi && at >= lo && at <= hi {
+                            set_sel(ui.ctx(), id, old_sel.0, old_sel.1);
+                            new_sel = Some(old_sel);
+                        }
+                    }
+                    let has_sel = new_sel.map(|s| s.0 != s.1).unwrap_or(false);
+                    out.response.context_menu(|ui| {
+                        editor_context_menu(ui, &ctx_keys, has_sel, read_only, &mut ctx_pick, &mut ctx_actions);
+                    });
                     let galley = out.galley.clone();
                     let gpos = out.galley_pos;
                     let clip = ui.clip_rect();
@@ -8890,6 +8963,45 @@ impl SuosStorm {
         if run_http {
             self.run_http(&ctx);
         }
+        if let Some((_, _, r)) = &mouse {
+            self.editor_rect = *r;
+        }
+        if let Some(pick) = ctx_pick {
+            match pick {
+                CtxPick::Copy | CtxPick::Cut => {
+                    let t = &mut self.tabs[idx];
+                    let (a, b) = new_sel.unwrap_or(t.sel);
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    if lo < hi {
+                        let (b0, b1) = (edit::byte_at(&t.text, lo), edit::byte_at(&t.text, hi));
+                        ctx.copy_text(t.text[b0..b1].to_string());
+                        if pick == CtxPick::Cut && !t.read_only {
+                            t.text.replace_range(b0..b1, "");
+                            t.dirty = true;
+                            t.rev += 1;
+                            t.extra.clear();
+                            t.sel = (lo, lo);
+                            set_sel(&ctx, t.editor_id(), lo, lo);
+                        }
+                    }
+                    self.focus_editor = true;
+                }
+                CtxPick::Paste => {
+                    // het systeem antwoordt met Event::Paste, dat de editor (met focus) verwerkt
+                    self.focus_editor = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
+                CtxPick::SelectAll => {
+                    let t = &mut self.tabs[idx];
+                    let n = t.text.chars().count();
+                    t.extra.clear();
+                    t.sel = (0, n);
+                    set_sel(&ctx, t.editor_id(), 0, n);
+                    self.focus_editor = true;
+                }
+            }
+        }
+        self.pending.extend(ctx_actions);
         if let (true, Some((g, gp, r))) = (is_active, &mouse) {
             self.multi_mouse(&ctx, idx, g, *gp, *r, cw, old_sel);
         }
@@ -10926,6 +11038,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         h.frames(2);
         assert!(!h.app.tabs[1].preview.svg_ready());
+    }
+
+    /// Rechtsklik in de editor behoudt de selectie en opent het contextmenu.
+    #[test]
+    fn editor_context_menu_opens() {
+        let mut h = Harness::new("contextmenu");
+        h.open("a.txt", "alpha beta gamma\ndelta");
+        h.app.focus_editor = true;
+        h.frames(2);
+        h.select(6, 10);
+        h.frames(2);
+        // klik in "beta": kolom 8 op de eerste regel
+        let font = FontId::monospace(h.app.persist.font_size);
+        let cw = h.ctx.fonts(|f| f.glyph_width(&font, '0'));
+        let rh = h.ctx.fonts(|f| f.row_height(&font));
+        let r = h.app.editor_rect;
+        let click = pos2(r.left() + 8.0 + 8.0 * cw, r.top() + 4.0 + rh * 0.5);
+        h.events.push(egui::Event::PointerMoved(click));
+        h.frames(1);
+        for pressed in [true, false] {
+            h.events.push(egui::Event::PointerButton { pos: click, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.frames(1);
+        }
+        h.frames(2);
+        assert_eq!(h.app.tabs[0].sel, (6, 10), "selectie moet blijven");
+        let fg = h.ctx.memory(|m| m.areas().visible_layer_ids()).into_iter().filter(|l| l.order == egui::Order::Foreground).count();
+        assert!(fg > 0, "contextmenu niet geopend");
     }
 
     /// Alt+J selecteert het woord en de volgende voorkomens; typen gebeurt bij alle cursors.
