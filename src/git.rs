@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 
 fn git_cmd(dir: &Path) -> Command {
     let mut c = Command::new("git");
+    // fsmonitor uit .git/config is een opdracht die bij elke `git status` zou draaien
+    c.args(["-c", "core.fsmonitor=false"]);
     c.current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")

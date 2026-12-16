@@ -1,0 +1,9 @@
+# Instellingen voor `cargo audit` (CI-job "audit").
+[advisories]
+ignore = [
+    # quick-xml 0.30 komt alleen via eframe/egui 0.29.1 (vastgepind) → accesskit_unix →
+    # zbus_xml, en leest daar alleen D-Bus-introspectie van de eigen sessiebus (Linux).
+    # Verdwijnt bij een upgrade van egui.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]

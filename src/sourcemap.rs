@@ -166,7 +166,8 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // op bytes, niet op de &str: `%aé` zou midden in een teken knippen
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -292,15 +293,29 @@ impl Roots {
     }
 }
 
+/// Grootste source map die we inlezen.
+const MAX_MAP: u64 = 64 << 20;
+
 /// Leest een map-URL: bestand, of http(s) via een korte GET (lokale dev-server).
+/// Het adres komt uit het script (dus van wie de pagina of het script maakte):
+/// alleen gewone lokale bestanden en http(s), met een maximale grootte.
 pub fn fetch(url: &str) -> Result<String, String> {
     if url.starts_with("file://") || !url.contains("://") {
         let p = if url.starts_with("file://") { crate::lsp::uri_to_path(url).unwrap_or_else(|| PathBuf::from(url)) } else { PathBuf::from(url) };
+        if crate::project::is_network_path(&p) || url.starts_with("file:////") || url.starts_with("file://") && !url.starts_with("file:///") {
+            return Err(format!("{}: source maps op een netwerkpad worden niet geladen", p.display()));
+        }
+        let meta = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if !meta.is_file() || meta.len() > MAX_MAP {
+            return Err(format!("{}: geen gewoon bestand of te groot", p.display()));
+        }
         return std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()));
     }
     if url.starts_with("http://") || url.starts_with("https://") {
         let mut c = std::process::Command::new("curl");
-        c.args(["-s", "-f", "-L", "--max-time", "5", url]);
+        // -g: geen [1-999]-reeksen; alleen http(s), ook na een doorverwijzing
+        c.args(["-s", "-f", "-g", "-L", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "5"])
+            .args(["--max-filesize", &MAX_MAP.to_string(), url]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -318,6 +333,20 @@ pub fn fetch(url: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hostile_map_urls() {
+        // geen paniek op een half %-teken voor een niet-ASCII-teken
+        assert_eq!(percent_decode("%aé"), "%aé");
+        assert_eq!(percent_decode("a%20b"), "a b");
+        assert!(crate::project::is_network_path(Path::new(r"\\evil\share\x.map")));
+        assert!(crate::project::is_network_path(Path::new("//evil/share/x.map")));
+        assert!(!crate::project::is_network_path(Path::new("/home/a/x.map")));
+        assert!(fetch("file:////evil.example/share/x.map").is_err());
+        assert!(fetch("file://evil.example/share/x.map").is_err());
+        #[cfg(unix)]
+        assert!(fetch("/dev/zero").is_err());
+    }
 
     #[test]
     fn vlq_decoding() {

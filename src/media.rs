@@ -45,13 +45,41 @@ pub fn decode(bytes: &[u8]) -> Result<Pixels, String> {
         _ => return Err("dit afbeeldingsformaat wordt niet ondersteund".into()),
     };
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt);
-    reader.no_limits();
+    // afmetingen vóór het decoderen controleren: een klein bestand dat 60000 × 60000
+    // pixels opgeeft zou anders gigabytes geheugen vragen
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(1_200 << 20);
+    reader.limits(limits);
     let img = reader.decode().map_err(|e| format!("kan de afbeelding niet lezen: {e}"))?;
     if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
         return Err(format!("afbeelding te groot ({} × {})", img.width(), img.height()));
     }
     let rgba = img.to_rgba8();
     Ok(Pixels { w: rgba.width(), h: rgba.height(), rgba: rgba.into_raw(), format })
+}
+
+/// `<image href="…">` in een SVG: alleen gewone lokale bestanden, geen netwerkpaden
+/// (die zouden je Windows-inlog-hash naar een vreemde server sturen) of apparaten.
+fn safe_href_resolver() -> resvg::usvg::ImageHrefStringResolverFn<'static> {
+    let default = resvg::usvg::ImageHrefResolver::default_string_resolver();
+    Box::new(move |href, opts, res| {
+        let href = href.trim();
+        if href.contains("://") || crate::project::is_network_path(Path::new(href)) {
+            return None;
+        }
+        let path = opts.get_abs_path(Path::new(href));
+        // eerst controleren, dan pas het bestand aanraken (metadata maakt al verbinding)
+        if crate::project::is_network_path(&path) && !opts.resources_dir.as_deref().is_some_and(crate::project::is_network_path) {
+            return None;
+        }
+        let meta = std::fs::metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > 64 << 20 {
+            return None;
+        }
+        default(href, opts, res)
+    })
 }
 
 /// Systeemlettertypen voor tekst in SVG (worden pas bij het eerste gebruik geladen).
@@ -70,7 +98,8 @@ pub fn svg_size(text: &str) -> Result<(f32, f32), String> {
 
 fn parse_svg(text: &str, dir: Option<&Path>) -> Result<resvg::usvg::Tree, String> {
     let opt = resvg::usvg::Options { resources_dir: dir.map(Path::to_path_buf), ..Default::default() };
-    let res = resvg::usvg::Resolvers { font: fonts(), ..Default::default() };
+    let mut res = resvg::usvg::Resolvers { font: fonts(), ..Default::default() };
+    res.image_href.resolve_string = safe_href_resolver();
     resvg::usvg::Tree::from_str(text, &opt, &res).map_err(|e| format!("ongeldige SVG: {e}"))
 }
 
@@ -122,6 +151,36 @@ mod tests {
         img.put_pixel(1, 0, image::Rgba([0, 0, 255, 128]));
         img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
         out
+    }
+
+    /// Een PNG die 60000 × 60000 pixels opgeeft wordt geweigerd vóór het decoderen.
+    #[test]
+    fn refuses_decompression_bomb() {
+        fn crc(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let mut b = png_bytes();
+        // IHDR begint na de handtekening (8) + lengte (4): "IHDR" + breedte + hoogte
+        b[16..20].copy_from_slice(&60000u32.to_be_bytes());
+        b[20..24].copy_from_slice(&60000u32.to_be_bytes());
+        let c = crc(&b[12..29]);
+        b[29..33].copy_from_slice(&c.to_be_bytes());
+        assert!(decode(&b).is_err());
+    }
+
+    /// `<image href="\\server\share">` wordt niet geladen (geen verbinding naar buiten).
+    #[test]
+    fn svg_ignores_network_images() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image width="10" height="10" xlink:href="\\\\192.0.2.1\\s\\a.png"/><image width="10" height="10" xlink:href="//192.0.2.1/s/b.png"/></svg>"#;
+        let dir = std::env::temp_dir();
+        assert!(render_svg(svg, Some(&dir), 32).is_ok());
     }
 
     #[test]
