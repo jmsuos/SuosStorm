@@ -57,6 +57,8 @@ jobs:
       - name: Hulpmiddelen voor arm64
         run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu
       - name: Tests
+        # een hangende test mag de job niet urenlang vasthouden
+        timeout-minutes: 30
         run: cargo test --release --locked
       - name: Programma en .deb-pakketten bouwen
         run: installer/linux/build-linux.sh
@@ -93,6 +95,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Tests
+        # een hangende test mag de job niet urenlang vasthouden
+        timeout-minutes: 30
         run: cargo test --release --locked
       - name: SuosStorm.exe bouwen
         run: |
@@ -177,6 +181,8 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Tests
+        # een hangende test mag de job niet urenlang vasthouden
+        timeout-minutes: 30
         run: cargo test --release --locked
       - name: SuosStorm.app, .dmg en update-.zip bouwen
         run: installer/macos/build-app.sh
