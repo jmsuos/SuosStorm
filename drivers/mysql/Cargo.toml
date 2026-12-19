@@ -1,0 +1,11 @@
+[package]
+name = "suosstorm-db-mysql"
+version = "1.0.0"
+edition = "2021"
+description = "MySQL/MariaDB-driver voor SuosStorm (helperprogramma)"
+license = "MIT"
+publish = false
+
+[dependencies]
+suosstorm-dbproto = { path = "../../dbproto" }
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "rustls-tls-ring"] }

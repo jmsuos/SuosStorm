@@ -28,7 +28,7 @@ pub const REPO: &str = "jmsuos/SuosStorm";
 const MAX_DOWNLOAD: u64 = 300 << 20;
 
 /// Ingebouwde publieke sleutels (PEM, "PUBLIC KEY"); leeg = handtekening niet verplicht.
-const SIGNING_KEYS: &str = include_str!("../installer/signing-keys.pem");
+pub(crate) const SIGNING_KEYS: &str = include_str!("../installer/signing-keys.pem");
 
 /// Hoe de draaiende kopie is geïnstalleerd.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +89,7 @@ impl Release {
     pub fn version(&self) -> String {
         self.tag.trim_start_matches('v').trim_start_matches('.').to_string()
     }
-    fn asset(&self, name: &str) -> Option<&Asset> {
+    pub(crate) fn asset(&self, name: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.name == name)
     }
 }
@@ -384,7 +384,7 @@ fn curl_error(code: Option<i32>, stderr: &[u8], url: &str) -> String {
     }
 }
 
-fn fetch(url: &str, ua: &str, api: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch(url: &str, ua: &str, api: bool) -> Result<Vec<u8>, String> {
     let mut c = curl(ua);
     if api {
         c.args(["-H", "Accept: application/vnd.github+json"]);
@@ -399,7 +399,7 @@ fn fetch(url: &str, ua: &str, api: bool) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-fn download(url: &str, dst: &Path, size: u64, ua: &str, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+pub(crate) fn download(url: &str, dst: &Path, size: u64, ua: &str, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     if size > MAX_DOWNLOAD {
         return Err("De download is onverwacht groot.".into());
     }

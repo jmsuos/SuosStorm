@@ -1,0 +1,12 @@
+[package]
+name = "suosstorm-db-duckdb"
+version = "1.0.0"
+edition = "2021"
+description = "DuckDB-driver voor SuosStorm (helperprogramma)"
+license = "MIT"
+publish = false
+
+[dependencies]
+suosstorm-dbproto = { path = "../../dbproto" }
+# DuckDB zelf wordt meegebouwd (C++; de eerste build duurt lang)
+duckdb = { version = "1.20001", features = ["bundled"] }
