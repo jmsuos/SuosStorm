@@ -60,7 +60,7 @@ jobs:
       - name: Tests
         # een hangende test mag de job niet urenlang vasthouden
         timeout-minutes: 30
-        run: cargo test --release --locked
+        run: cargo test --profile ci --locked
       - name: Programma en .deb-pakketten bouwen
         run: installer/linux/build-linux.sh
       - name: Rooktest (.deb installeren, versie, verwijderen)
@@ -98,7 +98,7 @@ jobs:
       - name: Tests
         # een hangende test mag de job niet urenlang vasthouden
         timeout-minutes: 30
-        run: cargo test --release --locked
+        run: cargo test --profile ci --locked
       - name: SuosStorm.exe bouwen
         run: |
           cargo build --release --locked
@@ -184,7 +184,7 @@ jobs:
       - name: Tests
         # een hangende test mag de job niet urenlang vasthouden
         timeout-minutes: 30
-        run: cargo test --release --locked
+        run: cargo test --profile ci --locked
       - name: SuosStorm.app, .dmg en update-.zip bouwen
         run: installer/macos/build-app.sh
       - name: Rooktest

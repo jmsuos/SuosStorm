@@ -12,7 +12,7 @@ SuosStorm is a lightweight native code IDE (inspired by PhpStorm) for Windows, m
 cargo build --release          :: or build.bat → target\release\suosstorm.exe
 cargo run                      :: debug build (deps are built at opt-level 2)
 cargo run -- <folder>          :: open a folder as the project
-cargo test                     :: all unit tests (CI runs: cargo test --release)
+cargo test                     :: all unit tests (CI runs: cargo test --profile ci = release without LTO)
 cargo test highlight::tests::php_basic   :: single test
 cargo test edit::                        :: one module's tests
 cargo test -- --ignored                  :: integration tests that spawn real git / language servers

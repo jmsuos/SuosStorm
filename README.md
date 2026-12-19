@@ -4,8 +4,6 @@
 
 <br>
 
-<img src="assets/SuosStorm_full.png" alt="SuosStorm-logo" width="150">
-
 # SuosStorm
 
 **Een lichtgewicht, native code-IDE in de geest van PhpStorm.**
