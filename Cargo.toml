@@ -49,6 +49,15 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# Voor de tests in de CI: geen LTO en parallel compileren, zodat de testbuild
+# niet de trage volledige optimalisatie van de uitgave-build hoeft te doen
+[profile.ci]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+strip = false
+
 # Snellere debug-builds van dependencies
 [profile.dev.package."*"]
 opt-level = 2
