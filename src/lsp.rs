@@ -74,6 +74,12 @@ pub const SERVERS: &[ServerSpec] = &[
         cmd: "rust-analyzer",
         install: "rustup component add rust-analyzer",
     },
+    ServerSpec {
+        key: "csharp",
+        name: "C# (csharp-ls)",
+        cmd: "csharp-ls",
+        install: "dotnet tool install --global csharp-ls",
+    },
 ];
 
 pub fn spec(key: &str) -> Option<&'static ServerSpec> {
@@ -97,6 +103,7 @@ pub fn server_for(path: &Path) -> Option<(&'static str, &'static str)> {
         "py" | "pyw" => ("python", "python"),
         "xml" | "xsd" | "xsl" | "xslt" | "svg" | "xaml" | "csproj" | "plist" => ("xml", "xml"),
         "rs" => ("rust", "rust"),
+        "cs" | "csx" => ("csharp", "csharp"),
         _ => return None,
     })
 }
@@ -185,6 +192,8 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
+        // `dotnet tool install --global` (o.a. csharp-ls)
+        dirs.push(PathBuf::from(&home).join(".dotnet").join("tools"));
     }
     for dir in dirs {
         if let Some(f) = try_file(&dir.join(name)) {
@@ -438,6 +447,8 @@ enum Pending {
     Completion { uid: u64, seq: u64 },
     Hover { uid: u64, seq: u64 },
     Definition { uid: u64 },
+    /// `csharp/metadata` voor een definitie in een .NET-assembly (zie `metadata_file`)
+    Metadata { uid: u64, uri: String, line: usize, col: usize },
     Rename,
     Format { uid: u64, rev: u64, save: bool },
     Locations { uid: u64, nav: Nav },
@@ -778,7 +789,9 @@ impl Lsp {
                         "rangeFormatting": {"dynamicRegistration": false},
                         "publishDiagnostics": {"relatedInformation": false}
                     },
-                    "window": {"workDoneProgress": false}
+                    "window": {"workDoneProgress": false},
+                    // csharp-ls: definities in .NET-assemblies als `csharp:/metadata/...` (gedecompileerde bron)
+                    "experimental": {"csharp": {"metadataUris": true}}
                 }
             }
         });
@@ -1151,6 +1164,7 @@ impl Lsp {
                         Pending::Execute => out.push(Reply::Notice { text: format!("Actie mislukt: {msg}"), error: true }),
                         Pending::Locations { uid, nav } => out.push(Reply::Locations { uid: *uid, nav: *nav, locs: Vec::new() }),
                         Pending::CodeActions { uid, seq } => out.push(Reply::CodeActions { uid: *uid, seq: *seq, actions: Vec::new() }),
+                        Pending::Metadata { .. } => out.push(Reply::Notice { text: format!("Bron van de assembly niet beschikbaar: {msg}"), error: false }),
                         _ => {}
                     }
                     if matches!(p, Pending::Init) {
@@ -1211,7 +1225,25 @@ impl Lsp {
                         out.push(Reply::Hover { uid, seq, text });
                     }
                     Pending::Definition { uid } => {
-                        out.push(Reply::Definition { uid, locs: parse_locations(&res) });
+                        let locs = parse_locations(&res);
+                        // csharp-ls: definitie in een assembly → eerst de gedecompileerde bron ophalen
+                        match first_metadata_location(&res) {
+                            Some((uri, line, col)) if locs.is_empty() => {
+                                let params = json!({"textDocument": {"uri": uri}});
+                                self.request(key, "csharp/metadata", params, Pending::Metadata { uid, uri, line, col });
+                            }
+                            _ => out.push(Reply::Definition { uid, locs }),
+                        }
+                    }
+                    Pending::Metadata { uid, uri, line, col } => {
+                        let locs = match metadata_file(&uri, &res) {
+                            Some(path) => vec![Location { path, line, col }],
+                            None => {
+                                out.push(Reply::Notice { text: "Bron van de assembly kon niet worden opgehaald".into(), error: false });
+                                Vec::new()
+                            }
+                        };
+                        out.push(Reply::Definition { uid, locs });
                     }
                     Pending::Rename => {
                         let (files, skipped) = parse_workspace_edit(&res);
@@ -1547,6 +1579,52 @@ impl PosMap {
     }
 }
 
+/// Eerste locatie met een `csharp:`-URI (csharp-ls: symbool uit een .NET-assembly).
+fn first_metadata_location(res: &Value) -> Option<(String, usize, usize)> {
+    let one = |v: &Value| -> Option<(String, usize, usize)> {
+        let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
+        if !uri.starts_with("csharp:") {
+            return None;
+        }
+        let r = v.get("range").or_else(|| v.get("targetSelectionRange"))?;
+        let ((line, col), _) = range_of(r)?;
+        Some((uri.to_string(), line, col))
+    };
+    match res {
+        Value::Array(a) => a.iter().find_map(one),
+        Value::Object(_) => one(res),
+        _ => None,
+    }
+}
+
+/// Schrijft de bron uit een `csharp/metadata`-antwoord naar een tijdelijk bestand
+/// (`<temp>/suosstorm-lsp/metadata/<assembly>/<symbool>.cs`) en geeft het pad terug.
+fn metadata_file(uri: &str, res: &Value) -> Option<PathBuf> {
+    let source = res.get("source")?.as_str()?;
+    let clean = |s: &str| -> String {
+        let t: String = s
+            .chars()
+            .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+            .collect();
+        t.trim_matches('.').chars().take(120).collect()
+    };
+    let asm = res.get("assemblyName").and_then(|a| a.as_str()).map(clean).filter(|s| !s.is_empty());
+    let sym = res
+        .get("symbolName")
+        .and_then(|a| a.as_str())
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| clean(uri.rsplit('/').next().unwrap_or("symbol").trim_end_matches(".cs")));
+    let dir = std::env::temp_dir().join("suosstorm-lsp").join("metadata").join(asm.unwrap_or_else(|| "assembly".into()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{sym}.cs"));
+    let text = source.replace("\r\n", "\n");
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&path, text).ok()?;
+    }
+    Some(path)
+}
+
 fn parse_locations(res: &Value) -> Vec<Location> {
     let one = |v: &Value| -> Option<Location> {
         let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
@@ -1773,6 +1851,74 @@ pub fn kind_badge(k: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Echte csharp-ls: aanvulling na `Console.` en Ctrl+klik op een .NET-type (gedecompileerde bron).
+    /// `SUOS_LSP_CSHARP=csharp-ls cargo test real_csharp -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_csharp() {
+        let Ok(cmd) = std::env::var("SUOS_LSP_CSHARP") else { return };
+        let dir = std::env::temp_dir().join(format!("suos_cs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>").unwrap();
+        let text = "using System;\nclass P {\n    static void Main() {\n        Console.WriteLine(\"x\");\n        Console.\n    }\n}\n";
+        let p = dir.join("Program.cs");
+        std::fs::write(&p, text).unwrap();
+        let mut l = Lsp::new(Arc::new(|| {}));
+        l.overrides.insert("csharp".into(), cmd);
+        l.set_root(Some(dir.clone()));
+        l.did_open(&p, text);
+        let start = std::time::Instant::now();
+        let (mut asked, mut items, mut def) = (false, None, None);
+        while start.elapsed() < std::time::Duration::from_secs(120) && (items.is_none() || def.is_none()) {
+            for r in l.poll() {
+                match r {
+                    Reply::Completion { items: i, .. } if !i.is_empty() => items = Some(i),
+                    Reply::Completion { .. } => asked = false,
+                    Reply::Definition { locs, .. } if !locs.is_empty() => def = Some(locs),
+                    Reply::Definition { .. } => asked = false,
+                    _ => {}
+                }
+            }
+            if l.state("csharp") == State::Running && !asked {
+                // even wachten tot de solution geladen is
+                thread::sleep(std::time::Duration::from_secs(3));
+                if items.is_none() {
+                    l.completion(&p, (4, 16), 1, 1, Some('.'));
+                }
+                if def.is_none() {
+                    l.definition(&p, (3, 18), 1);
+                }
+                asked = true;
+            }
+            thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let items = items.unwrap_or_else(|| panic!("geen aanvulling; log:\n{}", l.log.join("\n")));
+        println!("[cs] {} suggesties, bijv. {:?}", items.len(), items.iter().take(8).map(|i| &i.label).collect::<Vec<_>>());
+        assert!(items.iter().any(|i| i.label == "WriteLine"));
+        let def = def.unwrap_or_else(|| panic!("geen definitie; log:\n{}", l.log.join("\n")));
+        println!("[cs] definitie: {def:?}");
+        let src = std::fs::read_to_string(&def[0].path).unwrap();
+        assert!(src.contains("class Console"), "{}", &src[..src.len().min(400)]);
+        println!("[cs] regel {}: {}", def[0].line, src.lines().nth(def[0].line).unwrap_or(""));
+    }
+
+    #[test]
+    fn csharp_metadata_definition() {
+        assert_eq!(server_for(Path::new("MainWindow.xaml.cs")), Some(("csharp", "csharp")));
+        let uri = "csharp:/metadata/projects/App/assemblies/PresentationCore/symbols/System.Windows.Input.CommandManager.cs";
+        let res = json!([{"uri": uri, "range": {"start": {"line": 12, "character": 4}, "end": {"line": 12, "character": 9}}}]);
+        assert!(parse_locations(&res).is_empty());
+        assert_eq!(first_metadata_location(&res), Some((uri.to_string(), 12, 4)));
+        let file_res = json!([{"uri": "file:///tmp/a.cs", "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}}]);
+        assert_eq!(first_metadata_location(&file_res), None);
+        let meta = json!({"projectName": "App", "assemblyName": "PresentationCore", "symbolName": "System.Windows.Input.CommandManager",
+                          "source": "namespace System.Windows.Input;\r\npublic sealed class CommandManager {}\r\n"});
+        let p = metadata_file(uri, &meta).unwrap();
+        assert!(p.ends_with("PresentationCore/System.Windows.Input.CommandManager.cs") || p.ends_with("PresentationCore\\System.Windows.Input.CommandManager.cs"));
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "namespace System.Windows.Input;\npublic sealed class CommandManager {}\n");
+    }
 
     #[test]
     fn signature_parsing() {

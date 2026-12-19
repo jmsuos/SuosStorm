@@ -45,7 +45,7 @@ Starts instantly, renders with OpenGL through [egui](https://github.com/emilk/eg
 <td width="33%" valign="top">
 
 ### 🧠 Smart where it counts
-Language servers for PHP, JS/TS, HTML, CSS, JSON, Python, XML and Rust: completion, error checking, go to definition, rename, quick fixes and refactorings.
+Language servers for PHP, JS/TS, HTML, CSS, JSON, Python, XML, Rust and C#: completion, error checking, go to definition, rename, quick fixes and refactorings.
 
 </td>
 <td width="33%" valign="top">
@@ -263,7 +263,7 @@ Matches are highlighted live. Project results appear in the bottom panel; click 
 
 ### 🧠 Language servers (LSP)
 
-A language server makes the editor smart. Supported: **PHP** (Intelephense), **JavaScript/TypeScript**, **HTML/XHTML**, **CSS/SCSS/Less**, **JSON**, **Python** (Pyright), **XML** (LemMinX) and **Rust** (rust-analyzer). Install and configure them in *Settings → Language servers*; you can also set your own command per server.
+A language server makes the editor smart. Supported: **PHP** (Intelephense), **JavaScript/TypeScript**, **HTML/XHTML**, **CSS/SCSS/Less**, **JSON**, **Python** (Pyright), **XML** (LemMinX), **Rust** (rust-analyzer) and **C#** (csharp-ls, needs the .NET SDK: `dotnet tool install --global csharp-ls`; Ctrl+click on a .NET framework type opens its decompiled source). Install and configure them in *Settings → Language servers*; you can also set your own command per server.
 
 | Feature | How |
 |---|---|
@@ -851,7 +851,7 @@ SuosStorm werkt zichzelf bij en installeert alleen ondertekende updates.
 ### 🚀 Aan de slag
 1. **Project openen:** *Bestand → Map openen…* (`Ctrl+Shift+O`), een map in het venster slepen, of `suosstorm <map>`.
 2. **Bestand zoeken:** twee keer `Shift` en een paar letters van de naam.
-3. **Taalservers installeren:** *Instellingen* (`Ctrl+Alt+S`) → *Taalservers* → *Installeren*, of in één keer met `npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright`.
+3. **Taalservers installeren:** *Instellingen* (`Ctrl+Alt+S`) → *Taalservers* → *Installeren*, of in één keer met `npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright`. Voor C#: `dotnet tool install --global csharp-ls` (.NET SDK nodig); Ctrl+klik op een .NET-type opent de gedecompileerde bron.
 4. **Actie zoeken:** `Ctrl+Shift+A`. `F1` toont alle sneltoetsen (PhpStorm-stijl).
 5. **Thema kiezen:** `Ctrl+Alt+T` wisselt tussen Vice City, Neon Nacht, Ocean Drive en Darcula.
 
