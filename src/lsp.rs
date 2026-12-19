@@ -23,6 +23,8 @@ pub struct ServerSpec {
     pub name: &'static str,
     pub cmd: &'static str,
     pub install: &'static str,
+    /// uitleg als er geen installatieopdracht is (of die niet volstaat)
+    pub hint: &'static str,
 }
 
 pub const SERVERS: &[ServerSpec] = &[
@@ -31,54 +33,84 @@ pub const SERVERS: &[ServerSpec] = &[
         name: "PHP (Intelephense)",
         cmd: "intelephense --stdio",
         install: "npm install -g intelephense",
+        hint: "",
     },
     ServerSpec {
         key: "ts",
         name: "JavaScript / TypeScript",
         cmd: "typescript-language-server --stdio",
         install: "npm install -g typescript typescript-language-server",
+        hint: "",
     },
     ServerSpec {
         key: "html",
         name: "HTML / XHTML",
         cmd: "vscode-html-language-server --stdio",
         install: "npm install -g vscode-langservers-extracted",
+        hint: "",
     },
     ServerSpec {
         key: "css",
         name: "CSS / SCSS / Less",
         cmd: "vscode-css-language-server --stdio",
         install: "npm install -g vscode-langservers-extracted",
+        hint: "",
     },
     ServerSpec {
         key: "json",
         name: "JSON",
         cmd: "vscode-json-language-server --stdio",
         install: "npm install -g vscode-langservers-extracted",
+        hint: "",
     },
     ServerSpec {
         key: "python",
         name: "Python (Pyright)",
         cmd: "pyright-langserver --stdio",
         install: "npm install -g pyright",
+        hint: "",
     },
     ServerSpec {
         key: "xml",
         name: "XML (LemMinX)",
         cmd: "lemminx",
         install: "",
+        hint: "Download de binaire LemMinX uit de releases van redhat-developer/vscode-xml op GitHub en zet lemminx in PATH. Zonder LemMinX werkt de ingebouwde XML-controle.",
     },
     ServerSpec {
         key: "rust",
         name: "Rust (rust-analyzer)",
         cmd: "rust-analyzer",
-        install: "rustup component add rust-analyzer",
+        // rust-src: ga-naar-definitie in de standaardbibliotheek
+        install: "rustup component add rust-analyzer rust-src",
+        hint: "",
     },
     ServerSpec {
         key: "csharp",
         name: "C# (csharp-ls)",
         cmd: "csharp-ls",
         install: "dotnet tool install --global csharp-ls",
+        hint: "Vereist de .NET SDK (dotnet).",
+    },
+    ServerSpec {
+        key: "java",
+        name: "Java (Eclipse JDT LS)",
+        cmd: "jdtls",
+        install: if cfg!(target_os = "macos") { "brew install jdtls" } else { "" },
+        hint: "Vereist Java 21+ en Python 3. Download jdtls (download.eclipse.org/jdtls/milestones), pak het uit en zet de map bin in PATH (of vul hier het volledige pad naar bin/jdtls in). Projecten met Maven, Gradle of losse .java-bestanden.",
+    },
+    ServerSpec {
+        key: "cpp",
+        name: "C / C++ (clangd)",
+        cmd: "clangd --header-insertion-decorators=0",
+        install: if cfg!(windows) {
+            "winget install --id LLVM.LLVM -e"
+        } else if cfg!(target_os = "macos") {
+            "brew install llvm"
+        } else {
+            "sudo apt install -y clangd"
+        },
+        hint: "Voor projecten met eigen include-mappen of compileropties: laat je buildsysteem een compile_commands.json maken (CMake: -DCMAKE_EXPORT_COMPILE_COMMANDS=ON) of zet de opties in compile_flags.txt in de projectmap.",
     },
 ];
 
@@ -104,6 +136,9 @@ pub fn server_for(path: &Path) -> Option<(&'static str, &'static str)> {
         "xml" | "xsd" | "xsl" | "xslt" | "svg" | "xaml" | "csproj" | "plist" => ("xml", "xml"),
         "rs" => ("rust", "rust"),
         "cs" | "csx" => ("csharp", "csharp"),
+        "java" => ("java", "java"),
+        "c" => ("cpp", "c"),
+        "h" | "cpp" | "cc" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "tpp" | "inl" | "ino" => ("cpp", "cpp"),
         _ => return None,
     })
 }
@@ -147,8 +182,33 @@ pub fn find_tsserver(server_exe: &Path) -> Option<PathBuf> {
         bin.parent().map(|nm| nm.join("typescript").join("lib").join("tsserver.js")),
         Some(bin.join("node_modules").join("typescript").join("lib").join("tsserver.js")),
         std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm").join("node_modules").join("typescript").join("lib").join("tsserver.js")),
+        // Linux/macOS: globale npm-installatie (`<prefix>/bin/x` → `<prefix>/lib/node_modules/typescript`)
+        bin.parent().map(|pre| pre.join("lib").join("node_modules").join("typescript").join("lib").join("tsserver.js")),
+        // `<prefix>/bin/x` is een symlink naar `.../node_modules/typescript-language-server/lib/cli.mjs`
+        std::fs::canonicalize(server_exe).ok().and_then(|real| {
+            let nm = real.ancestors().find(|a| a.file_name().map(|n| n == "node_modules").unwrap_or(false))?.to_path_buf();
+            Some(nm.join("typescript").join("lib").join("tsserver.js"))
+        }),
     ];
     cands.into_iter().flatten().find(|p| p.is_file())
+}
+
+/// `tsc` van TypeScript 7 of nieuwer (de native versie met ingebouwde taalserver: `tsc --lsp --stdio`).
+pub fn find_native_tsc() -> Option<PathBuf> {
+    let tsc = find_program("tsc")?;
+    let bin = tsc.parent()?;
+    let cands = [
+        std::fs::canonicalize(&tsc).ok().and_then(|real| {
+            let nm = real.ancestors().find(|a| a.file_name().map(|n| n == "node_modules").unwrap_or(false))?.to_path_buf();
+            Some(nm.join("typescript").join("package.json"))
+        }),
+        bin.parent().map(|pre| pre.join("lib").join("node_modules").join("typescript").join("package.json")),
+        Some(bin.join("node_modules").join("typescript").join("package.json")),
+    ];
+    let pkg = cands.into_iter().flatten().find(|p| p.is_file())?;
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(pkg).ok()?).ok()?;
+    let major: u32 = v.get("version")?.as_str()?.split('.').next()?.parse().ok()?;
+    (major >= 7).then_some(tsc)
 }
 
 /// Zoekt een programma in PATH (met PATHEXT op Windows, zodat `.cmd`-shims van npm werken).
@@ -194,6 +254,18 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
         dirs.push(PathBuf::from(&home).join(".cargo").join("bin"));
         // `dotnet tool install --global` (o.a. csharp-ls)
         dirs.push(PathBuf::from(&home).join(".dotnet").join("tools"));
+    }
+    // Plekken die vaak niet in de PATH van een GUI-programma staan
+    if cfg!(windows) {
+        for v in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var_os(v) {
+                dirs.push(PathBuf::from(pf).join("LLVM").join("bin")); // clangd
+            }
+        }
+    } else {
+        for d in ["/opt/homebrew/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/bin", "/usr/local/opt/llvm/bin"] {
+            dirs.push(PathBuf::from(d));
+        }
     }
     for dir in dirs {
         if let Some(f) = try_file(&dir.join(name)) {
@@ -447,7 +519,8 @@ enum Pending {
     Completion { uid: u64, seq: u64 },
     Hover { uid: u64, seq: u64 },
     Definition { uid: u64 },
-    /// `csharp/metadata` voor een definitie in een .NET-assembly (zie `metadata_file`)
+    /// `csharp/metadata` of `java/classFileContents` voor een definitie in een
+    /// gecompileerde bibliotheek (zie `metadata_file`)
     Metadata { uid: u64, uri: String, line: usize, col: usize },
     Rename,
     Format { uid: u64, rev: u64, save: bool },
@@ -629,7 +702,19 @@ impl Lsp {
             return true;
         }
         let cmd = self.command_for(key);
-        let parts = split_cmd(&cmd);
+        let mut parts = split_cmd(&cmd);
+        // TypeScript 7 (native) heeft geen tsserver.js meer, maar is zelf een taalserver
+        if key == "ts" && !self.overrides.get(key).map(|o| !o.trim().is_empty()).unwrap_or(false) {
+            let tsls = find_program("typescript-language-server");
+            let local = self.root.as_ref().map(|r| r.join("node_modules").join("typescript").join("lib").join("tsserver.js").is_file()).unwrap_or(false);
+            let has_tsserver = local || tsls.as_deref().and_then(find_tsserver).is_some();
+            if !has_tsserver {
+                if let Some(tsc) = find_native_tsc() {
+                    self.logln(format!("[{key}] TypeScript 7+ gevonden: {} --lsp --stdio", tsc.display()));
+                    parts = vec![tsc.display().to_string(), "--lsp".into(), "--stdio".into()];
+                }
+            }
+        }
         let Some(prog) = parts.first() else {
             self.failed.insert(key, "geen opdracht ingesteld".into());
             return false;
@@ -642,7 +727,16 @@ impl Lsp {
         // npm-servers zijn .cmd-wrappers die `node` aanroepen; cmd.exe zou die eerst
         // in de projectmap zoeken (de werkmap)
         c.env("NoDefaultCurrentDirectoryInExePath", "1");
-        c.args(&parts[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.args(&parts[1..]);
+        // jdtls: eigen werkmap per project (index, instellingen), tenzij zelf opgegeven
+        if key == "java" && !parts.iter().any(|a| a == "-data") {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.root.hash(&mut h);
+            let data = std::env::temp_dir().join("suosstorm-lsp").join(format!("jdtls-{:016x}", h.finish()));
+            c.arg("-data").arg(data);
+        }
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(r) = &self.root {
             c.current_dir(r);
         }
@@ -729,6 +823,10 @@ impl Lsp {
             if let Some(ts) = find_tsserver(&exe) {
                 init_opts["tsserver"] = json!({"path": ts.display().to_string()});
             }
+        }
+        // jdtls: definities in .class-bestanden (JDK, Maven-jars) als `jdt://`-URI's
+        if key == "java" {
+            init_opts["extendedClientCapabilities"] = json!({"classFileContentsSupport": true});
         }
         // Intelephense Premium (o.a. hernoemen)
         if key == "php" && !self.intelephense_key.trim().is_empty() {
@@ -1226,11 +1324,15 @@ impl Lsp {
                     }
                     Pending::Definition { uid } => {
                         let locs = parse_locations(&res);
-                        // csharp-ls: definitie in een assembly → eerst de gedecompileerde bron ophalen
+                        // definitie in een assembly / .class → eerst de (gedecompileerde) bron ophalen
                         match first_metadata_location(&res) {
                             Some((uri, line, col)) if locs.is_empty() => {
-                                let params = json!({"textDocument": {"uri": uri}});
-                                self.request(key, "csharp/metadata", params, Pending::Metadata { uid, uri, line, col });
+                                let (method, params) = if uri.starts_with("jdt:") {
+                                    ("java/classFileContents", json!({"uri": uri}))
+                                } else {
+                                    ("csharp/metadata", json!({"textDocument": {"uri": uri}}))
+                                };
+                                self.request(key, method, params, Pending::Metadata { uid, uri, line, col });
                             }
                             _ => out.push(Reply::Definition { uid, locs }),
                         }
@@ -1579,11 +1681,12 @@ impl PosMap {
     }
 }
 
-/// Eerste locatie met een `csharp:`-URI (csharp-ls: symbool uit een .NET-assembly).
+/// Eerste locatie met een `csharp:`-URI (csharp-ls: symbool uit een .NET-assembly)
+/// of een `jdt:`-URI (jdtls: symbool uit een .class-bestand).
 fn first_metadata_location(res: &Value) -> Option<(String, usize, usize)> {
     let one = |v: &Value| -> Option<(String, usize, usize)> {
         let uri = v.get("uri").or_else(|| v.get("targetUri"))?.as_str()?;
-        if !uri.starts_with("csharp:") {
+        if !(uri.starts_with("csharp:") || uri.starts_with("jdt:")) {
             return None;
         }
         let r = v.get("range").or_else(|| v.get("targetSelectionRange"))?;
@@ -1597,9 +1700,13 @@ fn first_metadata_location(res: &Value) -> Option<(String, usize, usize)> {
     }
 }
 
-/// Schrijft de bron uit een `csharp/metadata`-antwoord naar een tijdelijk bestand
-/// (`<temp>/suosstorm-lsp/metadata/<assembly>/<symbool>.cs`) en geeft het pad terug.
+/// Schrijft de bron uit een `csharp/metadata`- of `java/classFileContents`-antwoord naar
+/// een tijdelijk bestand (`<temp>/suosstorm-lsp/metadata/<assembly of jar>/<symbool>.cs|java`)
+/// en geeft het pad terug.
 fn metadata_file(uri: &str, res: &Value) -> Option<PathBuf> {
+    if uri.starts_with("jdt:") {
+        return java_class_file(uri, res.as_str()?);
+    }
     let source = res.get("source")?.as_str()?;
     let clean = |s: &str| -> String {
         let t: String = s
@@ -1623,6 +1730,28 @@ fn metadata_file(uri: &str, res: &Value) -> Option<PathBuf> {
         std::fs::write(&path, text).ok()?;
     }
     Some(path)
+}
+
+/// `jdt://contents/rt.jar/java.lang/String.class?=...` → `<temp>/.../metadata/rt.jar/java.lang.String.java`
+fn java_class_file(uri: &str, source: &str) -> Option<PathBuf> {
+    if source.trim().is_empty() {
+        return None;
+    }
+    let clean = |s: &str| -> String { s.chars().map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).take(120).collect() };
+    let path = pct_decode(uri.split('?').next().unwrap_or(uri));
+    let mut parts: Vec<&str> = path.trim_start_matches("jdt://").trim_start_matches("contents/").split('/').filter(|p| !p.is_empty()).collect();
+    let class = parts.pop().unwrap_or("Klasse.class").trim_end_matches(".class");
+    let pkg = parts.pop().unwrap_or("");
+    let jar = parts.pop().map(clean).filter(|s| !s.is_empty()).unwrap_or_else(|| "classes".into());
+    let name = if pkg.is_empty() || pkg == "(default package)" { clean(class) } else { clean(&format!("{pkg}.{class}")) };
+    let dir = std::env::temp_dir().join("suosstorm-lsp").join("metadata").join(jar);
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = dir.join(format!("{name}.java"));
+    let text = source.replace("\r\n", "\n");
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+        std::fs::write(&file, text).ok()?;
+    }
+    Some(file)
 }
 
 fn parse_locations(res: &Value) -> Vec<Location> {
@@ -1851,6 +1980,99 @@ pub fn kind_badge(k: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_languages_and_java_class_files() {
+        assert_eq!(server_for(Path::new("Main.java")), Some(("java", "java")));
+        assert_eq!(server_for(Path::new("main.c")), Some(("cpp", "c")));
+        assert_eq!(server_for(Path::new("x.hpp")), Some(("cpp", "cpp")));
+        assert_eq!(server_for(Path::new("x.h")), Some(("cpp", "cpp")));
+        let uri = "jdt://contents/java.base/java.lang/String.class?=demo/%5C/usr%5C/lib%5C/jvm%3Cjava.lang(String.class";
+        let res = json!({"uri": uri, "range": {"start": {"line": 140, "character": 19}, "end": {"line": 140, "character": 25}}});
+        assert!(parse_locations(&res).is_empty());
+        assert_eq!(first_metadata_location(&res), Some((uri.to_string(), 140, 19)));
+        let p = metadata_file(uri, &json!("package java.lang;\r\npublic final class String {}\r\n")).unwrap();
+        assert_eq!(p.file_name().unwrap(), "java.lang.String.java");
+        assert_eq!(p.parent().unwrap().file_name().unwrap(), "java.base");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "package java.lang;\npublic final class String {}\n");
+        assert_eq!(metadata_file(uri, &json!("")), None);
+    }
+
+    /// Ctrl+klik op iets uit de standaardbibliotheek moet bij de bron (of stubs/headers) uitkomen.
+    /// Draait voor elke server die gevonden wordt: `cargo test real_library_definitions -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_library_definitions() {
+        let dir = std::env::temp_dir().join(format!("suos_libdef_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n").unwrap();
+        // (sleutel, bestand, tekst, positie van het symbool, verwacht fragment in de bron)
+        let cases: Vec<(&str, &str, &str, (usize, usize), &str)> = vec![
+            ("php", "a.php", "<?php\n$n = strlen('x');\n", (1, 7), "function strlen"),
+            ("ts", "a.ts", "const s = 'x'.toUpperCase();\n", (0, 16), "toUpperCase"),
+            ("ts", "b.js", "const s = 'x'.toUpperCase();\n", (0, 16), "toUpperCase"),
+            ("python", "a.py", "import os\nos.getcwd()\n", (1, 5), "def getcwd"),
+            ("rust", "src/main.rs", "fn main() {\n    let v: Vec<i32> = Vec::new();\n}\n", (1, 28), "fn new"),
+            ("cpp", "a.c", "#include <stdio.h>\nint main(void) { printf(\"x\"); return 0; }\n", (1, 18), "printf"),
+            ("cpp", "b.cpp", "#include <string>\nint main() { std::string s; return (int)s.size(); }\n", (1, 20), "string"),
+            ("java", "Main.java", "public class Main {\n  public static void main(String[] a) { System.out.println(a.length); }\n}\n", (1, 54), "println"),
+        ];
+        let mut ran = Vec::new();
+        for (key, file, text, pos, want) in cases {
+            let mut l = Lsp::new(Arc::new(|| {}));
+            if let Ok(cmd) = std::env::var(format!("SUOS_LSP_{}", key.to_uppercase())) {
+                l.overrides.insert(key.into(), cmd);
+            }
+            if split_cmd(&l.command_for(key)).first().and_then(|p| find_program(p)).is_none() {
+                println!("[{key}] niet geïnstalleerd, overgeslagen");
+                continue;
+            }
+            l.set_root(Some(dir.clone()));
+            let p = dir.join(file);
+            std::fs::write(&p, text).unwrap();
+            l.did_open(&p, text);
+            let start = std::time::Instant::now();
+            let mut def: Option<Vec<Location>> = None;
+            let mut last_ask: Option<std::time::Instant> = None;
+            while start.elapsed() < std::time::Duration::from_secs(120) && def.as_ref().map(|d| d.is_empty()).unwrap_or(true) {
+                for r in l.poll() {
+                    if let Reply::Definition { locs, .. } = r {
+                        def = Some(locs);
+                    }
+                }
+                // servers die nog indexeren geven eerst niets terug: opnieuw vragen
+                if l.state(key) == State::Running && last_ask.map(|t| t.elapsed() > std::time::Duration::from_secs(3)).unwrap_or(true) {
+                    l.definition(&p, pos, 1);
+                    last_ask = Some(std::time::Instant::now());
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let def = def.filter(|d| !d.is_empty()).unwrap_or_else(|| panic!("[{key}] {file}: geen definitie; status {:?}; log:\n{}", l.state(key), l.log.join("\n")));
+            let src = std::fs::read_to_string(&def[0].path).unwrap_or_default();
+            let line = src.lines().nth(def[0].line).unwrap_or("").trim().to_string();
+            println!("[{key}] {file} → {} regel {}: {line}", def[0].path.display(), def[0].line + 1);
+            assert_ne!(crate::git::path_key(&def[0].path), crate::git::path_key(&p), "[{key}] definitie in hetzelfde bestand");
+            assert!(src.contains(want), "[{key}] '{want}' niet in {}", def[0].path.display());
+            // aanvulling midden in hetzelfde symbool
+            l.completion(&p, (pos.0, pos.1 + 1), 1, 2, None);
+            let t = std::time::Instant::now();
+            let mut items = None;
+            while t.elapsed() < std::time::Duration::from_secs(20) && items.is_none() {
+                for r in l.poll() {
+                    if let Reply::Completion { items: i, .. } = r {
+                        items = Some(i);
+                    }
+                }
+                thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let items = items.unwrap_or_default();
+            println!("[{key}] {file}: {} suggesties, bijv. {:?}", items.len(), items.iter().take(5).map(|i| &i.label).collect::<Vec<_>>());
+            assert!(!items.is_empty(), "[{key}] geen aanvulling");
+            ran.push(file);
+        }
+        println!("getest: {ran:?}");
+    }
 
     /// Echte csharp-ls: aanvulling na `Console.` en Ctrl+klik op een .NET-type (gedecompileerde bron).
     /// `SUOS_LSP_CSHARP=csharp-ls cargo test real_csharp -- --ignored --nocapture`

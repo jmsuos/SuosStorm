@@ -3566,10 +3566,12 @@ impl SuosStorm {
         }
         for (key, e) in notices {
             let s = lsp::spec(key).unwrap();
-            let hint = if s.install.is_empty() {
-                String::new()
-            } else {
+            let hint = if !s.install.is_empty() {
                 format!(" — installeren: {}", s.install)
+            } else if !s.hint.is_empty() {
+                format!(" — {}", s.hint)
+            } else {
+                String::new()
             };
             self.set_status(format!("Taalserver {}: {e}{hint} (Instellingen → Taalservers)", s.name), true);
         }
@@ -10340,12 +10342,12 @@ impl SuosStorm {
                                 self.persist.lsp_cmds.remove(s.key);
                             }
                             if !s.install.is_empty() && !found {
-                                if ui.small_button("Installeren").on_hover_text(s.install).clicked() {
+                                let tip = if s.hint.is_empty() { s.install.to_string() } else { format!("{}\n\n{}", s.install, s.hint) };
+                                if ui.small_button("Installeren").on_hover_text(tip).clicked() {
                                     install = Some(s.install.to_string());
                                 }
-                            } else if s.key == "xml" && !found {
-                                ui.label(RichText::new("lemminx.exe in PATH zetten").small().color(th().text_dim))
-                                    .on_hover_text("Download de binaire LemMinX uit de releases van redhat-developer/vscode-xml op GitHub. Zonder LemMinX werkt de ingebouwde XML-controle.");
+                            } else if !s.hint.is_empty() && !found {
+                                ui.label(RichText::new("Hoe installeren?").small().color(th().text_dim)).on_hover_text(s.hint);
                             } else {
                                 ui.label("");
                             }
