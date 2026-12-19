@@ -89,6 +89,7 @@ Chat met Claude Code over je project in een eigen paneel, met live antwoorden, d
 
 | Versie | Hoogtepunten |
 |---|---|
+| **1.4.0** | 🗄️ Databasedrivers zoals in PhpStorm: MySQL/MariaDB, PostgreSQL en nieuw **SQL Server** en **DuckDB** download je met één klik (*Driver downloaden*), gecontroleerd en zonder herstart. SuosStorm zelf wordt daardoor kleiner. |
 | **1.3.0** | ⚡ Nieuwe huisstijl: nieuw logo en icoon, het Vice City-thema in stormtinten (storm-indigo, bandana-roze, bliksemcyaan) en een welkomstscherm met onweerswolken en bliksem boven de zonsondergang. 🥚 `/buddy` in het Claude-paneel: je eigen ASCII-maatje naast de invoer. |
 | **1.2.0** | 🛡️ Beperkte modus voor onbekende projecten en beveiligingsverbeteringen, updatestatus in *Over SuosStorm*, onderpaneel onthoudt zijn hoogte. |
 | **1.1.0** | 🤖 Claude Code-paneel en een rechtermuisknopmenu in de editor. |
