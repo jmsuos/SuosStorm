@@ -1,7 +1,7 @@
 # De drivers horen bij dezelfde werkruimte (één Cargo.lock), maar `cargo build` en
 # `cargo test` in deze map bouwen alleen SuosStorm zelf; de drivers bouw je met -p.
 [workspace]
-members = ["dbproto", "drivers/mysql", "drivers/postgres"]
+members = ["dbproto", "drivers/mysql", "drivers/postgres", "drivers/mssql"]
 
 [package]
 name = "suosstorm"
@@ -23,8 +23,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
-# databasevenster: SQLite ingebouwd (feature "database"); MySQL/MariaDB en PostgreSQL
-# zitten in losse drivers (drivers/), die SuosStorm pas downloadt als je ze nodig hebt
+# databasevenster: SQLite ingebouwd (feature "database"); MySQL/MariaDB, PostgreSQL en
+# SQL Server zitten in losse drivers (drivers/), die SuosStorm pas downloadt als je ze nodig hebt
 suosstorm-dbproto = { path = "dbproto" }
 rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 

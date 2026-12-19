@@ -223,7 +223,21 @@ fn open_builtin(_cfg: &ConnCfg) -> Result<Box<dyn Conn>, String> {
 pub fn quote_ident(driver: Driver, name: &str) -> String {
     match driver {
         Driver::MySql => format!("`{}`", name.replace('`', "``")),
+        Driver::MsSql => format!("[{}]", name.replace(']', "]]")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+/// De eerste `n` rijen van een tabel. PostgreSQL en SQL Server tonen tabellen buiten
+/// het standaardschema als `schema.tabel`.
+pub fn browse_sql(driver: Driver, table: &str, n: usize) -> String {
+    let name = match table.split_once('.') {
+        Some((s, t)) if matches!(driver, Driver::Postgres | Driver::MsSql) => format!("{}.{}", quote_ident(driver, s), quote_ident(driver, t)),
+        _ => quote_ident(driver, table),
+    };
+    match driver {
+        Driver::MsSql => format!("SELECT TOP {n} * FROM {name}"),
+        _ => format!("SELECT * FROM {name} LIMIT {n}"),
     }
 }
 
@@ -466,6 +480,10 @@ mod tests {
         assert_eq!(to_tsv(&r), "id\tnaam\n1\ta, \"b\"\n2\tNULL\n");
         assert_eq!(quote_ident(Driver::MySql, "a`b"), "`a``b`");
         assert_eq!(quote_ident(Driver::Postgres, "t"), "\"t\"");
+        assert_eq!(quote_ident(Driver::MsSql, "a]b"), "[a]]b]");
+        assert_eq!(browse_sql(Driver::MsSql, "verkoop.order", 5), "SELECT TOP 5 * FROM [verkoop].[order]");
+        assert_eq!(browse_sql(Driver::Postgres, "s.t", 5), "SELECT * FROM \"s\".\"t\" LIMIT 5");
+        assert_eq!(browse_sql(Driver::MySql, "a.b", 5), "SELECT * FROM `a.b` LIMIT 5");
     }
 
     /// Echte SQLite-database in een tijdelijk bestand, via de draad zoals in de UI.
@@ -527,7 +545,7 @@ mod tests {
         let s = connect(&ConnCfg::new(Driver::Sqlite), "", Arc::new(|| {}));
         assert!(matches!(s.rx.recv_timeout(Duration::from_secs(5)).unwrap(), Resp::Failed(_)));
         // zonder driver (of met driver: niemand luistert op poort 1) mislukt het netjes
-        for d in [Driver::MySql, Driver::Postgres] {
+        for d in [Driver::MySql, Driver::Postgres, Driver::MsSql] {
             let cfg = ConnCfg { port: 1, ..ConnCfg::new(d) };
             let s = connect(&cfg, "x", Arc::new(|| {}));
             assert!(matches!(s.rx.recv_timeout(Duration::from_secs(20)).unwrap(), Resp::Failed(_)));

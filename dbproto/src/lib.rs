@@ -27,15 +27,18 @@ pub enum Driver {
     MySql,
     Postgres,
     Sqlite,
+    /// Microsoft SQL Server (ook Azure SQL)
+    MsSql,
 }
 
 impl Driver {
-    pub const ALL: [Driver; 3] = [Driver::MySql, Driver::Postgres, Driver::Sqlite];
+    pub const ALL: [Driver; 4] = [Driver::MySql, Driver::Postgres, Driver::MsSql, Driver::Sqlite];
     pub fn name(self) -> &'static str {
         match self {
             Driver::MySql => "MySQL / MariaDB",
             Driver::Postgres => "PostgreSQL",
             Driver::Sqlite => "SQLite",
+            Driver::MsSql => "SQL Server",
         }
     }
     pub fn default_port(self) -> u16 {
@@ -43,6 +46,7 @@ impl Driver {
             Driver::MySql => 3306,
             Driver::Postgres => 5432,
             Driver::Sqlite => 0,
+            Driver::MsSql => 1433,
         }
     }
     /// Naam van het helperprogramma (zonder `.exe`); `None` = ingebouwd.
@@ -50,6 +54,7 @@ impl Driver {
         match self {
             Driver::MySql => Some("suosstorm-db-mysql"),
             Driver::Postgres => Some("suosstorm-db-postgres"),
+            Driver::MsSql => Some("suosstorm-db-mssql"),
             Driver::Sqlite => None,
         }
     }
@@ -67,7 +72,7 @@ pub struct ConnCfg {
     pub database: String,
     /// SQLite: pad naar het bestand
     pub file: String,
-    /// MySQL/PostgreSQL: versleutelde verbinding (TLS)
+    /// MySQL/PostgreSQL/SQL Server: versleutelde verbinding (TLS)
     pub tls: bool,
 }
 
@@ -87,6 +92,7 @@ impl ConnCfg {
             user: match driver {
                 Driver::MySql => "root".into(),
                 Driver::Postgres => "postgres".into(),
+                Driver::MsSql => "sa".into(),
                 Driver::Sqlite => String::new(),
             },
             database: String::new(),

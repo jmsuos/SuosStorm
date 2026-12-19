@@ -489,7 +489,7 @@ impl SuosStorm {
             });
         });
         if self.persist.db_conns.is_empty() {
-            ui.label(RichText::new("Nog geen verbindingen. Voeg er een toe voor MySQL/MariaDB, PostgreSQL of SQLite.").color(th().text_dim));
+            ui.label(RichText::new("Nog geen verbindingen. Voeg er een toe voor MySQL/MariaDB, PostgreSQL, SQL Server of SQLite.").color(th().text_dim));
             return;
         }
         let mut connect: Option<String> = None;
@@ -690,13 +690,7 @@ impl SuosStorm {
         }
         if let Some((conn, table)) = browse {
             if let Some(cfg) = self.db_cfg(&conn) {
-                let sql = format!("SELECT * FROM {} LIMIT 200", db::quote_ident(cfg.driver, &table).replace("\".\"", "."));
-                let sql = if cfg.driver == Driver::Postgres && table.contains('.') {
-                    let (s, t) = table.split_once('.').unwrap();
-                    format!("SELECT * FROM {}.{} LIMIT 200", db::quote_ident(cfg.driver, s), db::quote_ident(cfg.driver, t))
-                } else {
-                    sql
-                };
+                let sql = db::browse_sql(cfg.driver, &table, 200);
                 self.db_run(ctx, &conn, vec![sql]);
             }
         }
