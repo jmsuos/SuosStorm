@@ -1,367 +1,351 @@
 <div align="center">
 
-<img src="assets/banner.jpg" alt="SuosStorm: een lichtgewicht, native code-IDE" width="100%">
-
-<br>
+<img src="assets/banner.jpg" alt="SuosStorm: a lightweight, native code IDE" width="100%">
 
 # SuosStorm
 
-**Een lichtgewicht, native code-IDE in de geest van PhpStorm.**
+**A lightweight, native code IDE in the spirit of PhpStorm.**
 <br>
-Eén programma van een paar megabyte: geen Java, geen Electron, geen webview. Wel een storm aan functies.
+One program of a few megabytes: no Java, no Electron, no webview. Just a storm of features.
 
-[![Nieuwste release](https://img.shields.io/github/v/release/jmsuos/SuosStorm?label=release&color=ff3d7f&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/jmsuos/SuosStorm?label=release&color=ff3d7f&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/jmsuos/SuosStorm/total?label=downloads&color=9b6bff&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/jmsuos/SuosStorm/build.yml?branch=main&label=build&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/actions/workflows/build.yml)
-[![Licentie](https://img.shields.io/badge/licentie-MIT-3cd7ff?style=for-the-badge)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-3cd7ff?style=for-the-badge)](LICENSE)
 <br>
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-121331?style=flat-square&logo=windows11&logoColor=white)
 ![macOS](https://img.shields.io/badge/macOS-11%2B-121331?style=flat-square&logo=apple&logoColor=white)
 ![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%2B-121331?style=flat-square&logo=ubuntu&logoColor=white)
 ![Linux Mint](https://img.shields.io/badge/Linux%20Mint-21%2B-121331?style=flat-square&logo=linuxmint&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-egui%200.29-121331?style=flat-square&logo=rust&logoColor=white)
+[![Build](https://img.shields.io/github/actions/workflow/status/jmsuos/SuosStorm/build.yml?branch=main&label=build&style=flat-square&logo=githubactions&logoColor=white)](https://github.com/jmsuos/SuosStorm/actions/workflows/build.yml)
 
-### [⬇️ Download de nieuwste versie](https://github.com/jmsuos/SuosStorm/releases/latest)
+### [⬇️ Download the latest version](https://github.com/jmsuos/SuosStorm/releases/latest)
 
-[Installeren](#-installeren) ·
-[Eerste stappen](#-eerste-stappen) ·
-[Functies](#-functies) ·
-[Wat is er nieuw](#-wat-is-er-nieuw) ·
-[Sneltoetsen](#%EF%B8%8F-sneltoetsen) ·
-[Zelf bouwen](#%EF%B8%8F-zelf-bouwen)
+[Download](#-download) ·
+[Getting started](#-getting-started) ·
+[Features](#-features) ·
+[What's new](#-whats-new) ·
+[Building](#-building-from-source) ·
+[🇳🇱 Nederlands](#-nederlands)
 
 </div>
 
 ---
 
-## ✨ In het kort
+## ✨ At a glance
 
 <table>
 <tr>
 <td width="33%" valign="top">
 
-### ⚡ Snel en klein
-Start direct, rendert met OpenGL via [egui](https://github.com/emilk/egui) en is één bestand van 6 tot 10 MB. Indexeren, zoeken, Git en taalservers draaien op de achtergrond: de interface wacht nooit.
+### ⚡ Fast and small
+Starts instantly, renders with OpenGL through [egui](https://github.com/emilk/egui) and is a single file of 6 to 10 MB. Indexing, search, Git and language servers run in the background: the interface never waits.
 
 </td>
 <td width="33%" valign="top">
 
-### 🧠 Slim waar het telt
-Taalservers voor PHP, JS/TS, HTML, CSS, JSON, Python, XML en Rust: aanvullen, foutcontrole, ga-naar-definitie, hernoemen, quick fixes en refactorings.
+### 🧠 Smart where it counts
+Language servers for PHP, JS/TS, HTML, CSS, JSON, Python, XML and Rust: completion, error checking, go to definition, rename, quick fixes and refactorings.
 
 </td>
 <td width="33%" valign="top">
 
-### 🐞 Debuggen ingebouwd
-PHP (Xdebug), JavaScript en TypeScript (Node.js en Chrome/Edge, met source maps) en Python (debugpy), met breakpoints, voorwaarden, watches en hover-waarden.
+### 🐞 Built-in debugging
+PHP (Xdebug), JavaScript and TypeScript (Node.js and Chrome/Edge, with source maps) and Python (debugpy), with breakpoints, conditions, watches and hover values.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### 🌿 Git zonder gedoe
-Kantlijnmarkeringen, commit, push en pull, branches, blame, log, stash en een balk om merge-conflicten op te lossen.
+### 🌿 Git without the hassle
+Gutter markers, commit, push and pull, branches, blame, log, stash and a bar to resolve merge conflicts.
 
 </td>
 <td valign="top">
 
-### 🧰 Alles bij de hand
-Terminal, HTTP-client, testrunner, database, deployment (SFTP/FTP/Docker), spellingcontrole, live templates, Emmet en meerdere cursors.
+### 🧰 Everything at hand
+Terminal, HTTP client, test runner, database, deployment (SFTP/FTP/Docker), spell checking, live templates, Emmet and multiple cursors.
 
 </td>
 <td valign="top">
 
 ### 🤖 Claude Code
-Chat met Claude Code over je project in een eigen paneel, met live antwoorden, diffs van elke bewerking en vier niveaus van toestemming.
+Chat with Claude Code about your project in its own panel, with live answers, diffs of every edit and four permission levels.
 
 </td>
 </tr>
 </table>
 
 <p align="center">
-  <img src="assets/banner-ide.jpg" alt="SuosStorm: editor, debugger, Git en terminal in één venster" width="100%">
+  <img src="assets/banner-ide.jpg" alt="SuosStorm: editor, debugger, Git and terminal in one window" width="100%">
 </p>
 
----
+## 📦 Download
 
-## 🆕 Wat is er nieuw
-
-| Versie | Hoogtepunten |
-|---|---|
-| **1.4.0** | 🗄️ Databasedrivers zoals in PhpStorm: MySQL/MariaDB, PostgreSQL en nieuw **SQL Server** en **DuckDB** download je met één klik (*Driver downloaden*), gecontroleerd en zonder herstart. SuosStorm zelf wordt daardoor kleiner. |
-| **1.3.0** | ⚡ Nieuwe huisstijl: nieuw logo en icoon, het Vice City-thema in stormtinten (storm-indigo, bandana-roze, bliksemcyaan) en een welkomstscherm met onweerswolken en bliksem boven de zonsondergang. 🥚 `/buddy` in het Claude-paneel: je eigen ASCII-maatje naast de invoer. |
-| **1.2.0** | 🛡️ Beperkte modus voor onbekende projecten en beveiligingsverbeteringen, updatestatus in *Over SuosStorm*, onderpaneel onthoudt zijn hoogte. |
-| **1.1.0** | 🤖 Claude Code-paneel en een rechtermuisknopmenu in de editor. |
-| **1.0.0** | 🎉 Eerste release voor Windows, macOS en Linux. |
-
-Alle details staan bij de [releases](https://github.com/jmsuos/SuosStorm/releases).
-
----
-
-## 📦 Installeren
-
-Download de nieuwste versie bij [**Releases**](https://github.com/jmsuos/SuosStorm/releases):
-
-| Systeem | Bestand | Zo installeer je het |
+| Platform | File | How to install |
 |---|---|---|
-| 🪟 **Windows** (installatie) | `SuosStorm-Setup-<versie>.exe` | Dubbelklik. Installeert per gebruiker zonder beheerdersrechten, met Startmenu, optioneel een bureaubladicoon en *Openen met SuosStorm* in de Verkenner. |
-| 🪟 **Windows** (portable) | `SuosStorm-<versie>-portable.exe` | Eén bestand, overal te starten (ook vanaf een USB-stick). |
-| 🍎 **macOS 11+** (Apple silicon en Intel) | `SuosStorm-<versie>-macos.dmg` | Open de `.dmg` en sleep SuosStorm naar *Programma's*. De app is niet door Apple genotariseerd: open hem de eerste keer met rechtsklik → *Open*. |
-| 🐧 **Ubuntu 22.04+ / Linux Mint 21+** | `suosstorm_<versie>_amd64.deb` (of `_arm64.deb`) | `sudo apt install ./suosstorm_<versie>_amd64.deb` |
-| 🐧 **Linux** zonder pakket | `suosstorm-<versie>-linux.tar.gz` | Uitpakken en `./install.sh` (installeert in `~/.local/bin`, zonder root). |
+| 🪟 **Windows** (installer) | `SuosStorm-Setup-<version>.exe` | Double-click. Installs per user without administrator rights, with a Start menu entry, an optional desktop icon and *Open with SuosStorm* in Explorer. |
+| 🪟 **Windows** (portable) | `SuosStorm-<version>-portable.exe` | One file that runs anywhere (also from a USB stick). |
+| 🍎 **macOS 11+** (Apple silicon and Intel) | `SuosStorm-<version>-macos.dmg` | Open the `.dmg` and drag SuosStorm to *Applications*. |
+| 🐧 **Ubuntu 22.04+ / Linux Mint 21+** | `suosstorm_<version>_amd64.deb` (or `_arm64.deb`) | `sudo apt install ./suosstorm_<version>_amd64.deb` |
+| 🐧 **Linux** without a package | `suosstorm-<version>-linux.tar.gz` | Unpack and run `./install.sh` (installs to `~/.local/bin`, no root needed). |
+
+All files are on the [Releases](https://github.com/jmsuos/SuosStorm/releases) page, together with a signed `SHA256SUMS`.
+
+> [!NOTE]
+> The macOS app isn't notarized by Apple yet: open it the first time with right-click → *Open*.
 
 > [!TIP]
-> **Bijwerken gaat vanzelf.** SuosStorm kijkt eens per dag of er een nieuwe versie is en toont dan **⬆** rechtsonder in de statusbalk. Via *Help → Controleren op updates…* kan het ook direct. De update wordt gedownload, gecontroleerd tegen `SHA256SUMS` en de handtekening, op dezelfde manier geïnstalleerd als je huidige versie (setup, portable, `.deb` via `pkexec`, programma of app) en SuosStorm start opnieuw met hetzelfde project. Uitzetten kan in *Instellingen*.
+> **Updates install themselves.** SuosStorm checks once a day for a new version and then shows **⬆** at the bottom right of the status bar. *Help → Check for updates…* (*Controleren op updates…*) does it right away. The update is downloaded, checked against `SHA256SUMS` and its signature, installed the same way as your current version (setup, portable, `.deb` through `pkexec`, binary or app), and SuosStorm restarts with the same project. You can switch it off in *Settings*.
 
----
+## 🚀 Getting started
 
-## 🚀 Eerste stappen
+> [!NOTE]
+> The SuosStorm interface is in Dutch. Menu paths below are translated, with the Dutch label in brackets where it helps you find it.
 
-1. **Open een project.** Kies *Bestand → Map openen…* (`Ctrl+Shift+O`), sleep een map in het venster of start vanaf de opdrachtregel met `suosstorm <map>`. Recente projecten staan op het welkomstscherm en onder *Bestand → Recente projecten*.
-2. **Zoek een bestand.** Druk twee keer op `Shift` en typ een paar letters van de naam. Fuzzy zoeken: `uctrl` vindt `UserController.php`.
-3. **Installeer de taalservers** voor slim aanvullen en foutcontrole: *Instellingen* (`Ctrl+Alt+S`) → *Taalservers* → *Installeren* per server, of in één keer:
+1. **Open a project.** Choose *File → Open folder…* (*Bestand → Map openen…*, `Ctrl+Shift+O`), drop a folder on the window, or start from the command line with `suosstorm <folder>`. Recent projects are on the welcome screen and under *File → Recent projects*.
+2. **Find a file.** Press `Shift` twice and type a few letters of the name. Fuzzy search: `uctrl` finds `UserController.php`.
+3. **Install the language servers** for smart completion and error checking: *Settings* (`Ctrl+Alt+S`) → *Language servers* (*Taalservers*) → *Install* per server, or all at once:
    ```bat
    npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright
    ```
-   Klik daarna op *Herstarten*. Een server die niet geïnstalleerd is wordt gewoon overgeslagen.
-4. **Zoek een actie.** Weet je niet waar iets zit? `Ctrl+Shift+A` doorzoekt alle acties, en `F1` toont alle sneltoetsen.
-5. **Kies je thema.** `Ctrl+Alt+T` wisselt tussen de vier thema's.
+   Then click *Restart* (*Herstarten*). A server that isn't installed is simply skipped.
+4. **Find an action.** Don't know where something is? `Ctrl+Shift+A` searches all actions, and `F1` shows all shortcuts.
+5. **Pick your theme.** `Ctrl+Alt+T` switches between the four themes.
 
-> [!NOTE]
-> Je laatste project, open tabbladen, venstergrootte en instellingen worden onthouden (en elke 20 seconden automatisch bewaard). Sluit je af met niet-opgeslagen werk, dan vraagt SuosStorm eerst wat er moet gebeuren.
+Your last project, open tabs, window size and settings are remembered (and saved automatically every 20 seconds). If you quit with unsaved work, SuosStorm asks what to do first.
 
----
-
-## 🧭 Functies
+## 🧭 Features
 
 <details open>
-<summary><b>Inhoud van dit hoofdstuk</b></summary>
+<summary><b>Contents of this section</b></summary>
 
-- [Projectboom](#-projectboom)
+- [Project tree](#-project-tree)
 - [Editor](#%EF%B8%8F-editor)
-- [Meerdere cursors](#-meerdere-cursors)
-- [Live templates en Emmet](#-live-templates-en-emmet)
+- [Multiple cursors](#%EF%B8%8F-multiple-cursors)
+- [Live templates and Emmet](#-live-templates-and-emmet)
 - [Code folding](#-code-folding)
-- [Navigeren en Overal zoeken](#-navigeren-en-overal-zoeken)
-- [Zoeken en vervangen](#-zoeken-en-vervangen)
-- [Taalservers (LSP)](#-taalservers-lsp)
-- [Hernoemen, opmaken en refactoren](#%EF%B8%8F-hernoemen-opmaken-en-refactoren)
-- [Foutcontrole en spelling](#-foutcontrole-en-spelling)
+- [Navigation and Search Everywhere](#-navigation-and-search-everywhere)
+- [Find and replace](#-find-and-replace)
+- [Language servers (LSP)](#-language-servers-lsp)
+- [Rename, format and refactor](#%EF%B8%8F-rename-format-and-refactor)
+- [Error checking and spelling](#-error-checking-and-spelling)
 - [Git](#-git)
 - [Debugger](#-debugger)
-- [Terminal en uitvoeren](#-terminal-en-uitvoeren)
+- [Terminal and running code](#-terminal-and-running-code)
 - [Tests](#-tests)
-- [HTTP-client](#-http-client)
+- [HTTP client](#-http-client)
 - [Database](#%EF%B8%8F-database)
-- [Deployment, scripts en Docker](#-deployment-scripts-en-docker)
+- [Deployment, scripts and Docker](#-deployment-scripts-and-docker)
 - [Claude Code](#-claude-code)
-- [Afbeeldingen en voorbeelden](#%EF%B8%8F-afbeeldingen-en-voorbeelden)
-- [Naast elkaar en vergelijken](#-naast-elkaar-en-vergelijken)
-- [Lokale geschiedenis, bladwijzers en TODO](#-lokale-geschiedenis-bladwijzers-en-todo)
-- [Instellingen per project](#%EF%B8%8F-instellingen-per-project)
-- [Sneltoetsen aanpassen](#%EF%B8%8F-sneltoetsen-aanpassen)
-- [Thema's](#-themas)
+- [Images and previews](#%EF%B8%8F-images-and-previews)
+- [Side by side and compare](#-side-by-side-and-compare)
+- [Local history, bookmarks and TODO](#-local-history-bookmarks-and-todo)
+- [Per-project settings](#%EF%B8%8F-per-project-settings)
+- [Custom shortcuts](#%EF%B8%8F-custom-shortcuts)
+- [Themes](#-themes)
+- [Keyboard shortcuts](#%EF%B8%8F-keyboard-shortcuts)
 
 </details>
 
-### 📁 Projectboom
+### 📁 Project tree
 
-De boom links (`Alt+1`) toont je project. Gewijzigde bestanden krijgen hun Git-kleur.
+The tree on the left (`Alt+1`) shows your project. Changed files get their Git color.
 
-- **Rechtsklik** op een bestand of map voor: nieuw bestand of nieuwe map, hernoemen, verwijderen, pad kopiëren, tonen in de Verkenner/Finder, *Terminal hier openen*, en (als je servers hebt ingesteld) *Uploaden naar …* / *Downloaden van …*.
-- **Slepen en neerzetten**: sleep bestanden of mappen vanuit de Verkenner op het venster om ze te openen.
-- **Gedimd** zijn `vendor`, `node_modules` en dergelijke, plus alles wat `.gitignore` uitsluit (ook geneste `.gitignore`-bestanden en `.git/info/exclude`). Die bestanden worden niet geïndexeerd en niet doorzocht, zodat zoeken snel blijft.
-- *Beeld → Project vernieuwen* leest de boom opnieuw in als er buiten SuosStorm veel veranderd is.
+- **Right-click** a file or folder for: new file or folder, rename, delete, copy path, show in Explorer/Finder, *Open terminal here*, and (if you've set up servers) *Upload to …* / *Download from …*.
+- **Drag and drop**: drop files or folders from Explorer on the window to open them.
+- **Dimmed** are `vendor`, `node_modules` and the like, plus everything `.gitignore` excludes (nested `.gitignore` files and `.git/info/exclude` included). Those files are not indexed or searched, so search stays fast.
+- *View → Refresh project* (*Beeld → Project vernieuwen*) rereads the tree when a lot changed outside SuosStorm.
 
 ### ✏️ Editor
 
-Alles wat je van een moderne editor verwacht, met PhpStorm-sneltoetsen:
+Everything you expect from a modern editor, with PhpStorm shortcuts:
 
-| Wat | Hoe |
+| What | How |
 |---|---|
-| Regel dupliceren / verwijderen | `Ctrl+D` / `Ctrl+Y` |
-| Regel omhoog / omlaag verplaatsen | `Alt+Shift+↑` / `Alt+Shift+↓` |
-| Selectie stapsgewijs uitbreiden / verkleinen | `Ctrl+W` / `Ctrl+Shift+W` (woord → string → haakjes → blok → …) |
-| Commentaar aan/uit | `Ctrl+/` |
-| Inspringen / terug | `Tab` / `Shift+Tab` (ook op een selectie) |
-| Lettergrootte | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, of `Ctrl+scrollwiel` |
+| Duplicate / delete line | `Ctrl+D` / `Ctrl+Y` |
+| Move line up / down | `Alt+Shift+↑` / `Alt+Shift+↓` |
+| Extend / shrink selection step by step | `Ctrl+W` / `Ctrl+Shift+W` (word → string → brackets → block → …) |
+| Toggle comment | `Ctrl+/` |
+| Indent / outdent | `Tab` / `Shift+Tab` (also on a selection) |
+| Font size | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, or `Ctrl+scroll wheel` |
 
-- **Haakjes en quotes** sluiten automatisch. Typ je `(` of `"` met een selectie, dan komt die er netjes tussen.
-- **Enter** springt slim in, passend bij de regel erboven en openstaande haakjes.
-- **Regeleinden en BOM** blijven zoals ze waren: een CRLF-bestand blijft CRLF.
-- **Codering**: bestanden die geen geldige UTF-8 zijn, opent SuosStorm als Windows-1252 en slaat ze ook zo op. Klik op de codering in de statusbalk om een bestand om te zetten naar UTF-8 (met of zonder BOM) of Windows-1252.
-- **Gewijzigd buiten SuosStorm?** Dan wordt het bestand automatisch herladen. Heb je zelf nog niet-opgeslagen wijzigingen, dan krijg je eerst een vraag.
-- **Lettertype**: JetBrains Mono als die geïnstalleerd is, anders Consolas (Windows), Menlo (macOS) of Ubuntu Mono/DejaVu Sans Mono (Linux).
+- **Brackets and quotes** close automatically. Type `(` or `"` with a selection and it gets wrapped.
+- **Enter** indents smartly, matching the line above and open brackets.
+- **Line endings and BOM** stay as they were: a CRLF file stays CRLF.
+- **Encoding**: files that aren't valid UTF-8 open as Windows-1252 and are saved that way too. Click the encoding in the status bar to convert a file to UTF-8 (with or without BOM) or Windows-1252.
+- **Changed outside SuosStorm?** The file reloads automatically. If you have unsaved changes yourself, you're asked first.
+- **Font**: JetBrains Mono when installed, otherwise Consolas (Windows), Menlo (macOS) or Ubuntu Mono/DejaVu Sans Mono (Linux).
 
-**Syntax highlighting** (eigen highlighter, zonder dependencies) voor PHP (ook gemengd met HTML), JavaScript, TypeScript, HTML/Vue/Twig (met `<script>`/`<style>`), CSS/SCSS, Rust, Python, JSON, SQL, Markdown, YAML, TOML/INI, Shell/Batch/Dockerfile en de C-familie (C/C++/Java/C#/Go/Kotlin).
+**Syntax highlighting** (its own highlighter, without dependencies) for PHP (also mixed with HTML), JavaScript, TypeScript, HTML/Vue/Twig (with `<script>`/`<style>`), CSS/SCSS, Rust, Python, JSON, SQL, Markdown, YAML, TOML/INI, Shell/Batch/Dockerfile and the C family (C/C++/Java/C#/Go/Kotlin).
 
-### 🖱️ Meerdere cursors
+### 🖱️ Multiple cursors
 
-Bewerk meerdere plekken tegelijk:
+Edit several places at once:
 
-1. **`Alt+klik`** zet een extra cursor; **`Alt+slepen`** maakt een kolomselectie.
-2. **`Alt+J`** selecteert het woord onder de cursor; druk nog eens voor het volgende voorkomen. **`Alt+Shift+J`** haalt het laatste weer weg, **`Ctrl+Alt+Shift+J`** pakt ze allemaal.
-3. Typ gewoon: typen, Backspace/Delete, Enter, Tab, pijltjes, Home/End, knippen, kopiëren en plakken werken bij elke cursor.
-4. **`Esc`** of een gewone klik gaat terug naar één cursor.
+1. **`Alt+click`** adds a cursor; **`Alt+drag`** makes a column selection.
+2. **`Alt+J`** selects the word under the cursor; press again for the next occurrence. **`Alt+Shift+J`** removes the last one, **`Ctrl+Alt+Shift+J`** takes them all.
+3. Just type: typing, Backspace/Delete, Enter, Tab, arrows, Home/End, cut, copy and paste work at every cursor.
+4. **`Esc`** or a normal click goes back to one cursor.
 
 > [!TIP]
-> Plak je evenveel regels als er cursors zijn, dan krijgt elke cursor zijn eigen regel. Handig om een lijstje waarden over meerdere regels te verdelen.
+> Paste as many lines as there are cursors, and each cursor gets its own line. Handy for spreading a list of values over several lines.
 
-### 🧩 Live templates en Emmet
+### 🧩 Live templates and Emmet
 
-Typ een afkorting en druk op **`Tab`**:
+Type an abbreviation and press **`Tab`**:
 
-| Taal | Afkortingen |
+| Language | Abbreviations |
 |---|---|
 | PHP | `fore`, `forek`, `pubf`, `con`, `try` |
 | JavaScript / TypeScript | `log`, `fn`, `for`, `fof` |
 | Python | `def`, `main` |
 | Rust | `test`, `pln` |
 
-Na het uitklappen springt `Tab` langs de invulplekken. Een plek die vaker voorkomt (zoals `i` in `for`) vul je in één keer in, want alle voorkomens krijgen een cursor.
+After expanding, `Tab` jumps between the placeholders. A placeholder that appears more than once (like `i` in `for`) is filled in once, because every occurrence gets a cursor.
 
-- `Ctrl+J` toont de templates voor de huidige taal; ze staan ook in de aanvullijst.
-- **Eigen templates** maak je in *Bestand → Live templates…*. In de tekst gebruik je `${naam}` of `${naam:standaard}` voor een invulplek, `${END}` voor de plek waar de cursor eindigt, en een tab aan het begin van een regel voor één inspringing.
+- `Ctrl+J` shows the templates for the current language; they're also in the completion list.
+- **Your own templates**: *File → Live templates…*. In the text, use `${name}` or `${name:default}` for a placeholder, `${END}` for where the cursor ends, and a tab at the start of a line for one indent.
 
-**Emmet** werkt in HTML (en in PHP-bestanden buiten `<?php ?>`) en CSS:
+**Emmet** works in HTML (and in PHP files outside `<?php ?>`) and CSS:
 
 ```text
-!                    → volledig HTML5-skelet
-ul>li.item$*3        → <ul> met drie genummerde <li class="item1..3">
+!                    → full HTML5 skeleton
+ul>li.item$*3        → <ul> with three numbered <li class="item1..3">
 a[href=/]{Home}      → <a href="/">Home</a>
-(dt+dd)*2            → twee dt/dd-paren
+(dt+dd)*2            → two dt/dd pairs
 m10-20  w100p  df  posa  jcsb  c#f      (CSS)
 ```
 
 ### 📂 Code folding
 
-- Klik op de **pijltjes in de kantlijn** om een blok in of uit te klappen.
-- `Ctrl+Shift+-` / `Ctrl+Shift+=` klapt het blok bij de cursor in of uit; `Ctrl+Alt+-` / `Ctrl+Alt+=` doet dat voor het hele bestand.
-- Werkt op accolades, HTML-tags, commentaarblokken, inspringing (Python/YAML) en Markdown-koppen. Zet je de cursor in een ingeklapt blok, dan klapt het vanzelf uit.
+- Click the **arrows in the gutter** to fold or unfold a block.
+- `Ctrl+Shift+-` / `Ctrl+Shift+=` folds or unfolds the block at the cursor; `Ctrl+Alt+-` / `Ctrl+Alt+=` does it for the whole file.
+- Works on braces, HTML tags, comment blocks, indentation (Python/YAML) and Markdown headings. Put the cursor in a folded block and it unfolds by itself.
 
-### 🔎 Navigeren en Overal zoeken
+### 🔎 Navigation and Search Everywhere
 
-**`Shift Shift`** (of `Ctrl+N`) opent *Overal zoeken*. Met een teken vooraan kies je wat je zoekt:
+**`Shift Shift`** (or `Ctrl+N`) opens *Search Everywhere*. A leading character picks what you search:
 
-| Typ | Zoekt |
+| Type | Searches |
 |---|---|
-| `naam` | Bestanden in het project (fuzzy) |
-| `>actie` | Acties en commando's (ook via `Ctrl+Shift+A`) |
-| `@naam` | Symbolen in het huidige bestand |
-| `#naam` | Symbolen in het hele project, via de taalserver (ook `Ctrl+Alt+Shift+N`) |
-| `*` | Bladwijzers |
-| `:12` of `:12:5` | Ga naar regel (en kolom) |
+| `name` | Files in the project (fuzzy) |
+| `>action` | Actions and commands (also `Ctrl+Shift+A`) |
+| `@name` | Symbols in the current file |
+| `#name` | Symbols in the whole project, through the language server (also `Ctrl+Alt+Shift+N`) |
+| `*` | Bookmarks |
+| `:12` or `:12:5` | Go to line (and column) |
 
-Verder:
+Also:
 
-- **`Ctrl+E`** — recente bestanden. **`Ctrl+G`** — ga naar regel. **`Alt+→` / `Alt+←`** of `Ctrl+Tab` — volgend/vorig tabblad.
-- **Structuur** (`Alt+7` als paneel, `Ctrl+F12` als popup): klassen, interfaces, traits, enums, functies en methodes (PHP/JS/TS/Rust/Python/C), CSS-selectors en Markdown-koppen. Klik om te springen.
+- **`Ctrl+E`**: recent files. **`Ctrl+G`**: go to line. **`Alt+→` / `Alt+←`** or `Ctrl+Tab`: next/previous tab.
+- **Structure** (`Alt+7` as a panel, `Ctrl+F12` as a popup): classes, interfaces, traits, enums, functions and methods (PHP/JS/TS/Rust/Python/C), CSS selectors and Markdown headings. Click to jump.
 
-### 🔍 Zoeken en vervangen
+### 🔍 Find and replace
 
-| Waar | Zoeken | Vervangen |
+| Where | Find | Replace |
 |---|---|---|
-| In het bestand | `Ctrl+F` | `Ctrl+R` |
-| In het hele project | `Ctrl+Shift+F` | `Ctrl+Shift+R` |
+| In the file | `Ctrl+F` | `Ctrl+R` |
+| In the whole project | `Ctrl+Shift+F` | `Ctrl+Shift+R` |
 
-In de zoekbalk zet je opties aan met de knoppen:
+Switch options on with the buttons in the search bar:
 
-- **`Aa`** hoofdlettergevoelig
-- **`W`** alleen hele woorden
-- **`.*`** reguliere expressie — gebruik `$1`, `$2` in de vervangtekst voor gevangen groepen
+- **`Aa`** match case
+- **`W`** whole words only
+- **`.*`** regular expression: use `$1`, `$2` in the replacement for captured groups
 
-Overeenkomsten worden live gemarkeerd. Resultaten in het project verschijnen in het onderste paneel; klik om naar de regel te gaan.
+Matches are highlighted live. Project results appear in the bottom panel; click to go to the line.
 
-### 🧠 Taalservers (LSP)
+### 🧠 Language servers (LSP)
 
-Met een taalserver wordt de editor slim. Ondersteund: **PHP** (Intelephense), **JavaScript/TypeScript**, **HTML/XHTML**, **CSS/SCSS/Less**, **JSON**, **Python** (Pyright), **XML** (LemMinX) en **Rust** (rust-analyzer). Installeren en instellen gaat via *Instellingen → Taalservers*; per server kun je ook een eigen opdracht opgeven.
+A language server makes the editor smart. Supported: **PHP** (Intelephense), **JavaScript/TypeScript**, **HTML/XHTML**, **CSS/SCSS/Less**, **JSON**, **Python** (Pyright), **XML** (LemMinX) and **Rust** (rust-analyzer). Install and configure them in *Settings → Language servers*; you can also set your own command per server.
 
-| Functie | Hoe |
+| Feature | How |
 |---|---|
-| Aanvullen | Automatisch tijdens typen (ook na `->`, `::` en `.`) of met `Ctrl+Spatie`. Methodes, klassen, functies en auto-import, aangevuld met woorden uit het document en taal-keywords. |
-| Foutcontrole | Golflijnen in de tekst, markeringen in de kantlijn en het paneel *Problemen* (`Alt+6`). `F2` / `Shift+F2` springt naar het volgende/vorige probleem. |
-| Documentatie | Beweeg de muis over een symbool, of `Ctrl+Q`. |
-| Ga naar definitie | `Ctrl+B` of `Ctrl+klik`. |
-| Ga naar implementatie | `Ctrl+Alt+B`. |
-| Gebruik zoeken | `Alt+F7`. Zonder server zoekt SuosStorm tekstueel op het hele woord. |
-| Parameterinfo | Verschijnt vanzelf na `(` en `,`, of met `Ctrl+P`. |
-| Quick fixes | `Alt+Enter` op een fout of symbool. |
-| Markeren | Het symbool onder de cursor wordt overal in het bestand gemarkeerd. |
+| Completion | Automatically while typing (also after `->`, `::` and `.`) or with `Ctrl+Space`. Methods, classes, functions and auto-import, plus words from the document and language keywords. |
+| Error checking | Squiggles in the text, markers in the gutter and the *Problems* panel (`Alt+6`). `F2` / `Shift+F2` jumps to the next/previous problem. |
+| Documentation | Hover over a symbol, or `Ctrl+Q`. |
+| Go to definition | `Ctrl+B` or `Ctrl+click`. |
+| Go to implementation | `Ctrl+Alt+B`. |
+| Find usages | `Alt+F7`. Without a server, SuosStorm searches the whole word as text. |
+| Parameter info | Appears after `(` and `,`, or with `Ctrl+P`. |
+| Quick fixes | `Alt+Enter` on an error or symbol. |
+| Highlighting | The symbol under the cursor is highlighted everywhere in the file. |
 
 > [!NOTE]
-> Hernoemen in PHP is een functie van Intelephense Premium; vul je licentiesleutel in bij *Instellingen*. Werkt een server niet goed, kies dan *Beeld → Taalservers herstarten*.
+> Renaming in PHP is an Intelephense Premium feature; enter your license key in *Settings*. If a server misbehaves, choose *View → Restart language servers*.
 
-### 🛠️ Hernoemen, opmaken en refactoren
+### 🛠️ Rename, format and refactor
 
-- **Hernoemen** — `Shift+F6` op een symbool. Via de taalserver in alle bestanden (open tabs in de editor, de rest op schijf, met behoud van regeleinden). Zonder taalserver binnen het huidige bestand, buiten strings en commentaar.
-- **Code opmaken** — `Ctrl+Alt+L` voor het hele bestand, of alleen de selectie. Zet *opmaken bij opslaan* aan in *Instellingen*. Zonder formatter wordt alleen de witruimte opgeschoond.
-- **Variabele extraheren** — selecteer een expressie en druk `Ctrl+Alt+V`. De selectie wordt een variabele op de regel erboven en je typt meteen de naam (PHP, JavaScript, TypeScript, Python en Rust).
-- **Refactorings van de taalserver** — `Ctrl+Alt+Shift+T` op een selectie, bijvoorbeeld *functie extraheren* bij TypeScript.
+- **Rename**: `Shift+F6` on a symbol. Through the language server across all files (open tabs in the editor, the rest on disk, keeping line endings). Without a language server, within the current file, outside strings and comments.
+- **Format code**: `Ctrl+Alt+L` for the whole file, or just the selection. Switch on *format on save* in *Settings*. Without a formatter, only whitespace is cleaned up.
+- **Extract variable**: select an expression and press `Ctrl+Alt+V`. The selection becomes a variable on the line above and you type the name right away (PHP, JavaScript, TypeScript, Python and Rust).
+- **Language server refactorings**: `Ctrl+Alt+Shift+T` on a selection, for example *extract function* in TypeScript.
 
-Alles staat ook onder *Bewerken → Refactoren*.
+Everything is also under *Edit → Refactor*.
 
-### 🩺 Foutcontrole en spelling
+### 🩺 Error checking and spelling
 
-**Zonder server** controleert SuosStorm zelf:
+**Without a server**, SuosStorm checks by itself:
 
-- **XML/XHTML/SVG**: well-formedness, entiteiten en attributen (fouten).
-- **HTML**: niet-gesloten of verkeerd geneste tags en dubbele attributen (waarschuwingen, bewust mild: void-elementen en optionele eindtags zijn prima).
+- **XML/XHTML/SVG**: well-formedness, entities and attributes (errors).
+- **HTML**: unclosed or wrongly nested tags and duplicate attributes (warnings, deliberately mild: void elements and optional end tags are fine).
 
-**Spellingcontrole**: typfouten in commentaar, strings en tekstbestanden (Markdown, platte tekst) krijgen een groene golflijn.
+**Spell checking**: typos in comments, strings and text files (Markdown, plain text) get a green squiggle.
 
-1. Zet de cursor op een woord met een golflijn en druk **`Alt+Enter`**.
-2. Kies een suggestie, of *Toevoegen aan het woordenboek*.
+1. Put the cursor on a word with a squiggle and press **`Alt+Enter`**.
+2. Pick a suggestion, or *Add to dictionary*.
 
-Woorden in code (`getUserName`) worden in delen nagekeken; URL's, paden, e-mailadressen, afkortingen in hoofdletters en woorden met cijfers worden overgeslagen. SuosStorm gebruikt de spellingcontrole van het systeem:
+Words in code (`getUserName`) are checked in parts; URLs, paths, email addresses, all-caps abbreviations and words with digits are skipped. SuosStorm uses the system's spell checker:
 
-| Systeem | Controle |
+| System | Checker |
 |---|---|
-| Windows | Ingebouwd (Nederlands en Engels, als die talen geïnstalleerd zijn) |
-| macOS | De spellingcontrole van macOS |
-| Linux | `hunspell` — `sudo apt install hunspell hunspell-nl hunspell-en-us` |
+| Windows | Built in (English and Dutch, if those languages are installed) |
+| macOS | The macOS spell checker |
+| Linux | `hunspell`: `sudo apt install hunspell hunspell-nl hunspell-en-us` |
 
-Aan/uit en je eigen woordenlijst staan in *Instellingen*.
+On/off and your own word list are in *Settings*.
 
 ### 🌿 Git
 
-Open het Git-paneel met **`Alt+0`**. Heeft het project nog geen repository, kies dan *Git → Repository aanmaken*.
+Open the Git panel with **`Alt+0`**. If the project has no repository yet, choose *Git → Create repository*.
 
-| Taak | Hoe |
+| Task | How |
 |---|---|
-| Wijzigingen zien | Gekleurde bestanden in de boom en markeringen in de kantlijn (toegevoegd, gewijzigd, verwijderd). Het paneel toont de verschillen per bestand. |
-| Committen | `Ctrl+K`: vink bestanden aan, typ een bericht en kies *Commit* of *Commit en push*. |
+| See changes | Colored files in the tree and markers in the gutter (added, changed, deleted). The panel shows the differences per file. |
+| Commit | `Ctrl+K`: tick files, type a message and choose *Commit* or *Commit and push*. |
 | Push / pull | `Ctrl+Shift+K` / `Ctrl+T`. |
-| Terugdraaien | Rechtsklik op een bestand in het Git-paneel. |
-| Branches | Klik op de branchnaam in de statusbalk om te wisselen of een nieuwe aan te maken. |
-| Blame | *Git → Annotaties* zet `git blame` in de kantlijn, ook voor nog niet opgeslagen regels. Klik op een regel om de commit te zien. |
-| Geschiedenis | Tab *Log* in het Git-paneel: de geschiedenis van het project, of via *Git → Geschiedenis van dit bestand* van één bestand, met de wijzigingen per commit. |
-| Stash | Tab *Stash*: wijzigingen opzijzetten en later terugzetten. |
-| Merge-conflicten | Boven de editor verschijnt een balk om per conflict *de eigen*, *de binnenkomende* of *beide* versies te houden. Een lopende merge of rebase breek je daar ook af. |
+| Revert | Right-click a file in the Git panel. |
+| Branches | Click the branch name in the status bar to switch or create one. |
+| Blame | *Git → Annotate* (*Annotaties*) puts `git blame` in the gutter, also for unsaved lines. Click a line to see the commit. |
+| History | The *Log* tab in the Git panel: the project's history, or one file's through *Git → History of this file*, with the changes per commit. |
+| Stash | The *Stash* tab: set changes aside and bring them back later. |
+| Merge conflicts | A bar above the editor lets you keep *yours*, *theirs* or *both* per conflict. You can also abort a running merge or rebase there. |
 
 ### 🐞 Debugger
 
-Eén debugpaneel (`Alt+5`) voor PHP, JavaScript/TypeScript en Python.
+One debug panel (`Alt+5`) for PHP, JavaScript/TypeScript and Python.
 
-**De basis**
+**The basics**
 
-1. Zet een **breakpoint**: klik in de kantlijn of druk `Ctrl+F8`.
-2. Start met **`Shift+F9`** (*Huidig bestand debuggen*) in een `.php`-, `.js`-, `.ts`- of `.py`-bestand.
-3. Bij een pauze zie je de **call stack**, de **variabelen** (uitklapbaar) en je **watches**. Beweeg de muis over een variabele in de code om de waarde te zien; in het paneel kun je ook expressies evalueren.
-4. Stap verder:
+1. Set a **breakpoint**: click in the gutter or press `Ctrl+F8`.
+2. Start with **`Shift+F9`** (*Debug current file*) in a `.php`, `.js`, `.ts` or `.py` file.
+3. When paused you see the **call stack**, the **variables** (expandable) and your **watches**. Hover over a variable in the code to see its value; you can also evaluate expressions in the panel.
+4. Step on:
 
-| Actie | Toets |
+| Action | Key |
 |---|---|
-| Stap in / over / uit | `F7` / `F8` / `Shift+F8` |
-| Hervatten | `F9` |
-| Stoppen | `Ctrl+F2` |
+| Step into / over / out | `F7` / `F8` / `Shift+F8` |
+| Resume | `F9` |
+| Stop | `Ctrl+F2` |
 
-**Voorwaardelijke breakpoints** — `Ctrl+Shift+F8` of rechtsklik op een breakpoint: stel een voorwaarde in (bijv. `$id == 42`) of laat hem pas *vanaf de n-de keer* pauzeren. *Uitvoeren → Breakpoints bekijken…* toont ze allemaal.
+**Conditional breakpoints**: `Ctrl+Shift+F8` or right-click a breakpoint to set a condition (e.g. `$id == 42`) or to pause only *from the nth hit*. *Run → View breakpoints…* lists them all.
 
 <details>
-<summary><b>🐘 PHP met Xdebug</b></summary>
+<summary><b>🐘 PHP with Xdebug</b></summary>
 
-Installeer PHP met de Xdebug-extensie (zie de [Xdebug-wizard](https://xdebug.org/wizard)) en zet in `php.ini`:
+Install PHP with the Xdebug extension (see the [Xdebug wizard](https://xdebug.org/wizard)) and set in `php.ini`:
 
 ```ini
 zend_extension=xdebug
@@ -370,440 +354,510 @@ xdebug.client_port=9003
 xdebug.start_with_request=trigger
 ```
 
-- **Een script**: `Shift+F9` debugt het huidige bestand direct.
-- **Een webpagina**: klik *Luisteren* in het Debug-paneel en open de pagina met `?XDEBUG_TRIGGER=1`.
-- **Docker of een VM**: zet in `php.ini` `xdebug.client_host=host.docker.internal`, vink in *Instellingen → Debugger* **Ook van buitenaf** aan (standaard luistert SuosStorm alleen op `127.0.0.1`, poort 9003) en stel daar een **padkoppeling** in, bijvoorbeeld `/var/www/html` ↔ je projectmap.
+- **A script**: `Shift+F9` debugs the current file directly.
+- **A web page**: click *Listen* in the Debug panel and open the page with `?XDEBUG_TRIGGER=1`.
+- **Docker or a VM**: set `xdebug.client_host=host.docker.internal` in `php.ini`, tick **Also from outside** in *Settings → Debugger* (by default SuosStorm only listens on `127.0.0.1`, port 9003) and set up a **path mapping** there, for example `/var/www/html` ↔ your project folder.
 
-Controleer de installatie met `SUOS_PHP=php cargo test real_xdebug -- --ignored`.
-
-</details>
-
-<details>
-<summary><b>🟩 JavaScript en TypeScript met Node.js</b></summary>
-
-- `Shift+F9` in een `.js`-, `.mjs`-, `.cjs`- of `.ts`-bestand start Node met `--inspect-brk` en koppelt de debugger. TypeScript draait met Node's eigen type stripping (Node 22.18+).
-- **Draait je proces al?** Start het met `node --inspect app.js` en klik *Node koppelen* in het Debug-paneel (poort 9229, instelbaar).
-- **Gecompileerde code** met een source map (`tsc --sourceMap`, esbuild, webpack, …) debug je in de originele bestanden: zet de breakpoints gewoon in je `.ts`-bestand.
+Check the setup with `SUOS_PHP=php cargo test real_xdebug -- --ignored`.
 
 </details>
 
 <details>
-<summary><b>🌐 JavaScript in de browser (Chrome, Edge, Chromium, Brave)</b></summary>
+<summary><b>🟩 JavaScript and TypeScript with Node.js</b></summary>
 
-1. Kies *Uitvoeren → JavaScript debuggen in de browser…* (of *Browser* in het Debug-paneel).
-2. Vul het adres van je site in, bijvoorbeeld de Vite-server op `http://localhost:5173`.
-3. Vul eventueel de **webmap** in: de map in het project die de server op `/` serveert (bijv. `public`). Alleen nodig voor scripts zonder source map.
-
-SuosStorm start de browser met een eigen profiel en de debugpoort open. Breakpoints, stappen, variabelen, watches en de console werken zoals bij Node. Source maps worden gevolgd, dus breakpoints en de stack staan in je originele bestanden (TypeScript, gebundelde code van Vite/webpack/esbuild, Vue). De sessie blijft staan als je de pagina herlaadt en stopt als je het tabblad of de browser sluit.
+- `Shift+F9` in a `.js`, `.mjs`, `.cjs` or `.ts` file starts Node with `--inspect-brk` and attaches the debugger. TypeScript runs with Node's own type stripping (Node 22.18+).
+- **Process already running?** Start it with `node --inspect app.js` and click *Attach Node* in the Debug panel (port 9229, configurable).
+- **Compiled code** with a source map (`tsc --sourceMap`, esbuild, webpack, …) is debugged in the original files: just set breakpoints in your `.ts` file.
 
 </details>
 
 <details>
-<summary><b>🐍 Python met debugpy</b></summary>
+<summary><b>🌐 JavaScript in the browser (Chrome, Edge, Chromium, Brave)</b></summary>
 
-Installeer eenmalig debugpy:
+1. Choose *Run → Debug JavaScript in the browser…* (or *Browser* in the Debug panel).
+2. Enter your site's address, for example the Vite server at `http://localhost:5173`.
+3. Optionally enter the **web folder**: the project folder the server serves at `/` (e.g. `public`). Only needed for scripts without a source map.
+
+SuosStorm starts the browser with its own profile and the debug port open. Breakpoints, stepping, variables, watches and the console work as with Node. Source maps are followed, so breakpoints and the stack are in your original files (TypeScript, bundled code from Vite/webpack/esbuild, Vue). The session survives a page reload and stops when you close the tab or the browser.
+
+</details>
+
+<details>
+<summary><b>🐍 Python with debugpy</b></summary>
+
+Install debugpy once:
 
 ```bat
 pip install debugpy
 ```
 
-Daarna start `Shift+F9` in een `.py`-bestand het script met `python -m debugpy --listen … --wait-for-client` in de terminal en koppelt de debugger. Alleen je eigen code wordt doorlopen (*just my code*); bij een onafgevangen exception pauzeert de debugger op die plek.
+Then `Shift+F9` in a `.py` file starts the script with `python -m debugpy --listen … --wait-for-client` in the terminal and attaches the debugger. Only your own code is stepped through (*just my code*); on an uncaught exception the debugger pauses at that spot.
 
 </details>
 
-### 💻 Terminal en uitvoeren
+### 💻 Terminal and running code
 
 **Terminal** (`Alt+F12`):
 
-- Meerdere tabbladen via **`+`**, elk met **cmd**, **Windows PowerShell** of **PowerShell 7** (de standaard kies je in *Instellingen*).
-- Geschiedenis met `↑`/`↓`, `cd`, stoppen, kopiëren en ANSI-kleuren.
-- Draait er een proces, dan gaat wat je typt naar dat proces. Vragen zoals die van `npm init` werken dus gewoon, en voortgangsbalken worden live bijgewerkt.
+- Several tabs through **`+`**, each with **cmd**, **Windows PowerShell** or **PowerShell 7** (pick the default in *Settings*).
+- History with `↑`/`↓`, `cd`, stop, copy and ANSI colors.
+- While a process runs, what you type goes to that process. Prompts like `npm init` just work, and progress bars update live.
 
 > [!WARNING]
-> Het is geen echte console: programma's die rechtstreeks van de console lezen (wachtwoordvragen, volledige-schermprogramma's zoals `vim`) werken niet.
+> It isn't a real console: programs that read straight from the console (password prompts, full-screen programs like `vim`) don't work.
 
-**Uitvoeren** (`Shift+F10` of **▶ Uitvoeren** rechtsboven) draait het huidige bestand met het juiste programma: `php`, `node`, `python`, `cargo`, `go`, `.bat`, `.ps1` of een `.html` in de browser. `Ctrl+F2` stopt het. *Uitvoeren → PHP-ontwikkelserver starten* start `php -S localhost:8000` in je project.
+**Run** (`Shift+F10` or **▶ Run** at the top right) runs the current file with the right program: `php`, `node`, `python`, `cargo`, `go`, `.bat`, `.ps1` or an `.html` in the browser. `Ctrl+F2` stops it. *Run → Start PHP development server* starts `php -S localhost:8000` in your project.
 
 ### 🧪 Tests
 
-1. Druk **`Ctrl+Shift+F10`** (*Uitvoeren → Tests uitvoeren*).
-2. SuosStorm herkent zelf **PHPUnit**, **pytest**, **Vitest**, **`cargo test`** en **`npm test`** en draait ze in de terminal.
-3. Het paneel *Tests* toont de resultaten: mislukte tests bovenaan met hun melding. Dubbelklik om de test te openen, of draai één test opnieuw.
+1. Press **`Ctrl+Shift+F10`** (*Run → Run tests*).
+2. SuosStorm detects **PHPUnit**, **pytest**, **Vitest**, **`cargo test`** and **`npm test`** by itself and runs them in the terminal.
+3. The *Tests* panel shows the results, with failed tests and their message on top. Double-click to open the test, or run a single test again.
 
-### 📡 HTTP-client
+### 📡 HTTP client
 
-Maak een bestand met de extensie `.http` en schrijf je verzoeken:
+Create a file with the `.http` extension and write your requests:
 
 ```http
-@basis = https://api.example.com
-@token = geheim
+@base = https://api.example.com
+@token = secret
 
-### Alle gebruikers
-GET {{basis}}/users
+### All users
+GET {{base}}/users
 Authorization: Bearer {{token}}
 
-### Nieuwe gebruiker
-POST {{basis}}/users
+### New user
+POST {{base}}/users
 Content-Type: application/json
 
-{ "naam": "Ada" }
+{ "name": "Ada" }
 ```
 
-Zet de cursor in een verzoek en druk **`Ctrl+Enter`** (of klik **▶ Uitvoeren** boven de editor). Het verzoek gaat via `curl`; het paneel *HTTP* toont de status, de tijd, de headers en de body (JSON netjes ingesprongen).
+Put the cursor in a request and press **`Ctrl+Enter`** (or click **▶ Run** above the editor). The request goes through `curl`; the *HTTP* panel shows the status, time, headers and body (JSON neatly indented).
 
 ### 🗄️ Database
 
-Open het paneel met **`Alt+8`**.
+Open the panel with **`Alt+8`**.
 
-1. **Verbinding toevoegen**: kies **MySQL/MariaDB**, **PostgreSQL**, **SQL Server** (alle drie optioneel met TLS), **SQLite** of **DuckDB** (een `.duckdb`-bestand, of leeg voor een database in het geheugen; handig voor `SELECT * FROM 'data.csv'`) en vul de gegevens in. Het wachtwoord wordt niet opgeslagen; SuosStorm vraagt het één keer per sessie.
-2. **Bladeren**: het paneel toont tabellen, views en kolommen (type, `not null`, primaire sleutel). **Dubbelklik** op een tabel om de inhoud te zien.
-3. **SQL uitvoeren**: kies in een `.sql`-bestand de verbinding in de balk boven de editor en druk **`Ctrl+Enter`**. Zonder selectie draait de opdracht onder de cursor; met een selectie alle opdrachten daarin, na elkaar (bij een fout stopt het).
-4. **Resultaten**: een tabel met de eerste 1000 rijen, `NULL` apart gemarkeerd. Klik een cel en `Ctrl+C`, kopieer als tab-gescheiden tekst of sla op als CSV.
+1. **Add a connection**: choose **MySQL/MariaDB**, **PostgreSQL**, **SQL Server** (all three optionally with TLS), **SQLite** or **DuckDB** (a `.duckdb` file, or empty for an in-memory database; handy for `SELECT * FROM 'data.csv'`) and fill in the details. The password isn't stored; SuosStorm asks for it once per session.
+2. **Browse**: the panel shows tables, views and columns (type, `not null`, primary key). **Double-click** a table to see its contents.
+3. **Run SQL**: in a `.sql` file, pick the connection in the bar above the editor and press **`Ctrl+Enter`**. Without a selection the statement under the cursor runs; with a selection, all statements in it, one after another (stopping at an error).
+4. **Results**: a table with the first 1000 rows, `NULL` marked separately. Click a cell and `Ctrl+C`, copy as tab-separated text or save as CSV.
 
-Aanvullen in `.sql`-bestanden kent de tabel- en kolomnamen van de actieve verbinding.
+Completion in `.sql` files knows the table and column names of the active connection.
 
 > [!NOTE]
-> **Drivers, zoals in PhpStorm.** SQLite is ingebouwd. De drivers voor MySQL/MariaDB, PostgreSQL, SQL Server en DuckDB zijn losse programma's, zodat SuosStorm zelf klein blijft. De eerste keer dat je zo'n verbinding maakt, klik je op **⬇ Driver downloaden**. SuosStorm haalt de driver dan van GitHub (release `drivers-v1`), controleert hem net als een update (SHA256SUMS en handtekening) en gebruikt hem meteen, zonder herstart.
+> **Drivers, like in PhpStorm.** SQLite is built in. The drivers for MySQL/MariaDB, PostgreSQL, SQL Server and DuckDB are separate programs, so SuosStorm itself stays small. The first time you make such a connection, click **⬇ Download driver** (*Driver downloaden*). SuosStorm fetches the driver from GitHub (release `drivers-v1`), checks it like an update (SHA256SUMS and signature) and uses it right away, without a restart.
 >
-> Zonder internet kun je de driver ook zelf naast `SuosStorm.exe` zetten (bijv. `suosstorm-db-mysql.exe`). Zelf bouwen gaat met `cargo build --release -p suosstorm-db-mysql -p suosstorm-db-postgres -p suosstorm-db-mssql -p suosstorm-db-duckdb`.
+> Offline, you can put the driver next to `SuosStorm.exe` yourself (e.g. `suosstorm-db-mysql.exe`). To build them: `cargo build --release -p suosstorm-db-mysql -p suosstorm-db-postgres -p suosstorm-db-mssql -p suosstorm-db-duckdb`.
 
-### 🚚 Deployment, scripts en Docker
+### 🚚 Deployment, scripts and Docker
 
-Open het paneel met **`Alt+9`**. Het heeft drie tabbladen.
+Open the panel with **`Alt+9`**. It has three tabs.
 
 **Servers**
 
-1. Voeg een server toe: **SFTP** (via OpenSSH `sftp`; inloggen met je SSH-sleutel of ssh-agent), **FTP/FTPS** (via `curl`; het wachtwoord blijft alleen in het geheugen) of een **lokale/gedeelde map**.
-2. Stel de map op de server, de map in het project en uitsluitpatronen in (standaard `.git`, `node_modules`, `.env`).
+1. Add a server: **SFTP** (through OpenSSH `sftp`; sign in with your SSH key or ssh-agent), **FTP/FTPS** (through `curl`; the password only stays in memory) or a **local/shared folder**.
+2. Set the folder on the server, the folder in the project and exclude patterns (by default `.git`, `node_modules`, `.env`).
 3. Upload:
-   - het hele project, een map of een bestand via **rechtsklik in de projectboom** → *Uploaden naar …* (of *Downloaden van …*);
-   - het actieve bestand met **`Ctrl+Alt+Shift+U`**;
-   - of **automatisch bij opslaan** (vinkje per server).
+   - the whole project, a folder or a file through **right-click in the project tree** → *Upload to …* (or *Download from …*);
+   - the active file with **`Ctrl+Alt+Shift+U`**;
+   - or **automatically on save** (a checkbox per server).
 
-**Scripts** — de scripts uit `package.json` (npm, pnpm, yarn of bun, gekozen aan de hand van het lockbestand) en `composer.json`, plus `install`/`update`. Eén klik start ze in de terminal.
+**Scripts**: the scripts from `package.json` (npm, pnpm, yarn or bun, picked from the lock file) and `composer.json`, plus `install`/`update`. One click runs them in the terminal.
 
-**Docker** — je containers (ook gegroepeerd per compose-project) met starten, stoppen, herstarten, logs en `docker exec`. Is er een compose-bestand, dan ook `docker compose up/down/build/logs`.
+**Docker**: your containers (also grouped per compose project) with start, stop, restart, logs and `docker exec`. With a compose file, also `docker compose up/down/build/logs`.
 
 ### 🤖 Claude Code
 
-Chat met [Claude Code](https://claude.com/claude-code) over je project, rechts in een eigen paneel.
+Chat with [Claude Code](https://claude.com/claude-code) about your project, in its own panel on the right.
 
-1. Installeer `claude` en log één keer in vanuit een terminal; SuosStorm gebruikt die login.
-2. Open het paneel met **`Ctrl+Shift+I`** (of *Beeld → Claude Code*).
-3. Stel je vraag. Claude leest en zoekt zelf in het project. Antwoorden komen live binnen (Markdown met codekleuring) en elke tool die Claude gebruikt staat in het gesprek, uitklapbaar met de invoer, de uitvoer of een diff van de bewerking.
+1. Install `claude` and sign in once from a terminal; SuosStorm uses that login.
+2. Open the panel with **`Ctrl+Shift+I`** (or *View → Claude Code*).
+3. Ask your question. Claude reads and searches the project by itself. Answers stream in live (Markdown with code highlighting) and every tool Claude uses is shown in the conversation, expandable with its input, output or a diff of the edit.
 
-**Toestemming** — kies wat Claude zonder te vragen mag:
+**Permissions**: choose what Claude may do without asking:
 
-| Modus | Claude mag |
+| Mode | Claude may |
 |---|---|
-| *Plannen* | Alleen lezen en een plan maken, niets wijzigen |
-| *Vragen* | Lezen; wijzigingen worden geweigerd en gemeld |
-| *Bestanden bewerken* (standaard) | Lezen en bestanden aanpassen |
-| *Alles toestaan* | Ook opdrachten uitvoeren |
+| *Plan* | Only read and make a plan, change nothing |
+| *Ask* | Read; changes are refused and reported |
+| *Edit files* (default) | Read and edit files |
+| *Allow everything* | Also run commands |
 
-Wat in de gekozen modus niet mocht, wordt gemeld met een knop om met een ruimere modus door te gaan.
+Whatever the chosen mode didn't allow is reported, with a button to continue in a broader mode.
 
-- **Code meesturen**: selecteer code, rechtsklik en kies *Vraag Claude over selectie*. Zonder selectie gaan het actieve bestand en de cursorregel mee (uit te zetten).
-- **Wijzigingen**: bestanden die Claude aanpast worden in de editor herladen en staan onder het gesprek; daarna worden projectboom en Git bijgewerkt.
-- **`/buddy`**: typ `/buddy` in de invoer en er komt een klein ASCII-maatje uit het ei, net als de companion van Claude Code. Soort, zeldzaamheid, hoed en stats volgen uit je Claude-account (dus hetzelfde maatje als in Claude Code); een model bedenkt naam en persoonlijkheid. Het zit naast de invoer, reageert na elke beurt soms in een tekstballon en antwoordt als je het bij naam aanspreekt. `/buddy pet` aaien (of klik erop), `/buddy off` / `/buddy on` stil of terug.
-- **Gesprek**: loopt door, ook na een herstart (per project), tot je *Nieuw gesprek* kiest. Model kiezen (Standaard, Sonnet, Opus, Haiku) en stoppen kan in het paneel.
+- **Send code along**: select code, right-click and choose *Ask Claude about selection*. Without a selection, the active file and cursor line go along (can be switched off).
+- **Changes**: files Claude edits are reloaded in the editor and listed below the conversation; the project tree and Git are refreshed afterwards.
+- **`/buddy`**: type `/buddy` and a small ASCII companion hatches from an egg, like Claude Code's companion. Species, rarity, hat and stats follow from your Claude account (so the same buddy as in Claude Code); a model makes up its name and personality. It sits next to the input, sometimes reacts in a speech bubble after a turn and answers when you call it by name. `/buddy pet` pets it (or click it), `/buddy off` / `/buddy on` silences it or brings it back.
+- **Conversation**: continues, also after a restart (per project), until you choose *New conversation*. Pick the model (Default, Sonnet, Opus, Haiku) and stop from the panel.
 
-### 🖼️ Afbeeldingen en voorbeelden
+### 🖼️ Images and previews
 
-**Afbeeldingen** (PNG, JPG, GIF, WebP, BMP, ICO) openen in een eigen tabblad op een ruitjesachtergrond:
+**Images** (PNG, JPG, GIF, WebP, BMP, ICO) open in their own tab on a checkerboard background:
 
-- Passend in het venster of op ware grootte (**`1:1`**).
-- Zoomen met `+`/`−`, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` of `Ctrl+scrollwiel`.
-- Afmetingen, formaat en bestandsgrootte staan in de werkbalk en statusbalk.
+- Fit to the window or at actual size (**`1:1`**).
+- Zoom with `+`/`−`, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` or `Ctrl+scroll wheel`.
+- Dimensions, format and file size are in the toolbar and status bar.
 
-**Markdown en SVG** openen met de editor links en een **live voorbeeld** rechts. Boven de editor kies je *Editor*, *Editor en voorbeeld* of *Voorbeeld*.
+**Markdown and SVG** open with the editor on the left and a **live preview** on the right. Above the editor choose *Editor*, *Editor and preview* or *Preview*.
 
-- **Markdown**: koppen, opmaak, lijsten en taaklijsten, citaten, codeblokken met kleuren, tabellen, lokale afbeeldingen en links (webadressen in de browser, andere bestanden in de editor).
-- **SVG**: getekend op schermresolutie, met zoomen. Bij een fout blijft het laatste goede beeld staan, met de melding erboven.
+- **Markdown**: headings, formatting, lists and task lists, quotes, highlighted code blocks, tables, local images and links (web addresses in the browser, other files in the editor).
+- **SVG**: drawn at screen resolution, with zoom. On an error the last good image stays, with the message above it.
 
-### 🪟 Naast elkaar en vergelijken
+### 🪟 Side by side and compare
 
-- **Editor naast elkaar**: *Beeld → Editor naast elkaar*, of *Naast elkaar openen* in het rechtsklikmenu van een tabblad. Klik in het andere vak om daar verder te werken.
-- **Vergelijken** (twee teksten naast elkaar, wijzigingen gemarkeerd):
-  - *Naast elkaar vergelijken* in het Git-paneel: HEAD ↔ huidige versie;
-  - *Naast elkaar* in de lokale geschiedenis;
-  - *Bestand → Vergelijken met bestand…* voor twee willekeurige bestanden.
+- **Split editor**: *View → Split editor*, or *Open side by side* in a tab's right-click menu. Click in the other pane to work there.
+- **Compare** (two texts side by side, changes highlighted):
+  - *Compare side by side* in the Git panel: HEAD ↔ current version;
+  - *Side by side* in the local history;
+  - *File → Compare with file…* for any two files.
 
-### 🕓 Lokale geschiedenis, bladwijzers en TODO
+### 🕓 Local history, bookmarks and TODO
 
-- **Lokale geschiedenis** — bij elk opslaan bewaart SuosStorm een versie (maximaal 50 per bestand, tot 2 MB), los van Git. *Bestand → Lokale geschiedenis…* toont per versie het verschil met de huidige tekst; met één klik zet je een versie terug.
-- **Bladwijzers** — `F11` zet een bladwijzer op de regel (balkje in de kantlijn). `Shift+F11`, of `*` in *Overal zoeken*, toont ze allemaal.
-- **TODO** — *Beeld → TODO* toont alle `TODO`, `FIXME` en `XXX` in het project. Klik om ernaartoe te springen.
+- **Local history**: on every save SuosStorm keeps a version (up to 50 per file, up to 2 MB), separate from Git. *File → Local history…* shows each version's difference with the current text; one click restores a version.
+- **Bookmarks**: `F11` bookmarks the line (a bar in the gutter). `Shift+F11`, or `*` in *Search Everywhere*, shows them all.
+- **TODO**: *View → TODO* shows every `TODO`, `FIXME` and `XXX` in the project. Click to jump there.
 
-### ⚙️ Instellingen per project
+### ⚙️ Per-project settings
 
-SuosStorm leest **`.editorconfig`**: `indent_style`, `indent_size`/`tab_width`, `end_of_line` (voor nieuwe bestanden), `insert_final_newline` en `trim_trailing_whitespace`. Daarnaast stel je in *Instellingen* per taal de inspringing in. De volgorde is: `.editorconfig` → instelling per taal → algemene instelling.
+SuosStorm reads **`.editorconfig`**: `indent_style`, `indent_size`/`tab_width`, `end_of_line` (for new files), `insert_final_newline` and `trim_trailing_whitespace`. In *Settings* you also set indentation per language. The order is: `.editorconfig` → per-language setting → general setting.
 
-### ⌨️ Sneltoetsen aanpassen
+### ⌨️ Custom shortcuts
 
-1. Open *Bestand → Sneltoetsen aanpassen…* (of de knop in *Instellingen*).
-2. Klik bij een actie op de toets en druk de nieuwe combinatie, of haal de toets weg of zet hem terug.
-3. Dubbel gebruikte toetsen worden gemeld. De oude toets van een aangepaste actie doet daarna niets meer.
+1. Open *File → Customize shortcuts…* (or the button in *Settings*).
+2. Click an action's key and press the new combination, or remove the key or reset it.
+3. Keys used twice are reported. The old key of a changed action does nothing afterwards.
 
-Menu's, *Overal zoeken* en `F1` tonen altijd je eigen toetsen.
+Menus, *Search Everywhere* and `F1` always show your own keys.
 
-### 🎨 Thema's
+### 🎨 Themes
 
-| Thema | Sfeer |
+| Theme | Mood |
 |---|---|
-| 🌴 **Vice City** (standaard) | Miami Vice in de storm: storm-indigo, neonroze, bliksemcyaan en een synthwave-welkomstscherm met zonsondergang, palmbomen, onweerswolken en bliksem |
+| 🌴 **Vice City** (default) | Miami Vice in the storm: storm indigo, neon pink, lightning cyan and a synthwave welcome screen with sunset, palm trees, thunderclouds and lightning |
 | 🌃 **Neon Nacht** | Cyberpunk |
-| ☀️ **Ocean Drive** | Licht |
-| 🌑 **Darcula** | Klassiek donker |
+| ☀️ **Ocean Drive** | Light |
+| 🌑 **Darcula** | Classic dark |
 
-Kies via *Instellingen*, *Beeld → Thema*, `Ctrl+Alt+T` (volgend thema) of start met `suosstorm --thema neon`.
+Choose in *Settings*, *View → Theme*, with `Ctrl+Alt+T` (next theme), or start with `suosstorm --thema neon`.
 
----
+### ⌨️ Keyboard shortcuts
 
-## ⌨️ Sneltoetsen
+PhpStorm style. `F1` shows them in the app too, including your own changes.
 
-PhpStorm-stijl. `F1` toont ze ook in de app, inclusief je eigen aanpassingen.
+<details>
+<summary><b>Files and navigation</b></summary>
 
-<details open>
-<summary><b>Bestanden en navigeren</b></summary>
-
-| Actie | Toets |
+| Action | Key |
 |---|---|
-| Nieuw bestand / bestand openen / map openen | `Ctrl+Alt+N` / `Ctrl+O` / `Ctrl+Shift+O` |
-| Opslaan / alles opslaan | `Ctrl+S` / `Ctrl+Shift+S` |
-| Tab sluiten | `Ctrl+F4` |
-| Volgende / vorige tab | `Alt+→` / `Alt+←`, `Ctrl+Tab` |
-| Overal zoeken | `Shift Shift`, `Ctrl+N` |
-| Actie zoeken | `Ctrl+Shift+A` |
-| Bestandsstructuur | `Ctrl+F12` |
-| Recente bestanden | `Ctrl+E` |
-| Symbool in project | `Ctrl+Alt+Shift+N` |
-| Ga naar regel | `Ctrl+G` |
-| Bladwijzer / bladwijzers tonen | `F11` / `Shift+F11` |
+| New file / open file / open folder | `Ctrl+Alt+N` / `Ctrl+O` / `Ctrl+Shift+O` |
+| Save / save all | `Ctrl+S` / `Ctrl+Shift+S` |
+| Close tab | `Ctrl+F4` |
+| Next / previous tab | `Alt+→` / `Alt+←`, `Ctrl+Tab` |
+| Search Everywhere | `Shift Shift`, `Ctrl+N` |
+| Find action | `Ctrl+Shift+A` |
+| File structure | `Ctrl+F12` |
+| Recent files | `Ctrl+E` |
+| Symbol in project | `Ctrl+Alt+Shift+N` |
+| Go to line | `Ctrl+G` |
+| Bookmark / show bookmarks | `F11` / `Shift+F11` |
 
 </details>
 
-<details open>
-<summary><b>Bewerken</b></summary>
+<details>
+<summary><b>Editing</b></summary>
 
-| Actie | Toets |
+| Action | Key |
 |---|---|
-| Zoeken / vervangen | `Ctrl+F` / `Ctrl+R` |
-| Zoeken / vervangen in project | `Ctrl+Shift+F` / `Ctrl+Shift+R` |
-| Regel dupliceren / verwijderen | `Ctrl+D` / `Ctrl+Y` |
-| Regel omhoog / omlaag | `Alt+Shift+↑` / `Alt+Shift+↓` |
-| Selectie uitbreiden / verkleinen | `Ctrl+W` / `Ctrl+Shift+W` |
-| Commentaar | `Ctrl+/` |
-| Aanvullen | `Ctrl+Spatie` |
-| Extra cursor / kolomselectie | `Alt+klik` / `Alt+slepen` |
-| Volgend voorkomen erbij / weg / alle | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J` |
-| Live template of Emmet uitklappen / volgende plek | `Tab` |
-| Live template invoegen | `Ctrl+J` |
-| Blok in- / uitklappen | `Ctrl+Shift+-` / `Ctrl+Shift+=` |
-| Alles in- / uitklappen | `Ctrl+Alt+-` / `Ctrl+Alt+=` |
-| Lettertype groter / kleiner / herstellen | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Find / replace | `Ctrl+F` / `Ctrl+R` |
+| Find / replace in project | `Ctrl+Shift+F` / `Ctrl+Shift+R` |
+| Duplicate / delete line | `Ctrl+D` / `Ctrl+Y` |
+| Move line up / down | `Alt+Shift+↑` / `Alt+Shift+↓` |
+| Extend / shrink selection | `Ctrl+W` / `Ctrl+Shift+W` |
+| Comment | `Ctrl+/` |
+| Completion | `Ctrl+Space` |
+| Extra cursor / column selection | `Alt+click` / `Alt+drag` |
+| Add next occurrence / remove / all | `Alt+J` / `Alt+Shift+J` / `Ctrl+Alt+Shift+J` |
+| Expand live template or Emmet / next placeholder | `Tab` |
+| Insert live template | `Ctrl+J` |
+| Fold / unfold block | `Ctrl+Shift+-` / `Ctrl+Shift+=` |
+| Fold / unfold all | `Ctrl+Alt+-` / `Ctrl+Alt+=` |
+| Font larger / smaller / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 
 </details>
 
-<details open>
-<summary><b>Code-intelligentie en refactoren</b></summary>
+<details>
+<summary><b>Code intelligence and refactoring</b></summary>
 
-| Actie | Toets |
+| Action | Key |
 |---|---|
-| Ga naar definitie | `Ctrl+B`, `Ctrl+klik` |
-| Ga naar implementatie | `Ctrl+Alt+B` |
-| Gebruik zoeken | `Alt+F7` |
-| Parameterinfo | `Ctrl+P` |
-| Quick fixes en acties | `Alt+Enter` |
-| Snelle documentatie | `Ctrl+Q` |
-| Volgend / vorig probleem | `F2` / `Shift+F2` |
-| Hernoemen / code opmaken | `Shift+F6` / `Ctrl+Alt+L` |
-| Variabele extraheren / refactorings | `Ctrl+Alt+V` / `Ctrl+Alt+Shift+T` |
+| Go to definition | `Ctrl+B`, `Ctrl+click` |
+| Go to implementation | `Ctrl+Alt+B` |
+| Find usages | `Alt+F7` |
+| Parameter info | `Ctrl+P` |
+| Quick fixes and actions | `Alt+Enter` |
+| Quick documentation | `Ctrl+Q` |
+| Next / previous problem | `F2` / `Shift+F2` |
+| Rename / format code | `Shift+F6` / `Ctrl+Alt+L` |
+| Extract variable / refactorings | `Ctrl+Alt+V` / `Ctrl+Alt+Shift+T` |
 
 </details>
 
-<details open>
-<summary><b>Uitvoeren, debuggen en tools</b></summary>
+<details>
+<summary><b>Run, debug and tools</b></summary>
 
-| Actie | Toets |
+| Action | Key |
 |---|---|
-| Uitvoeren / stoppen | `Shift+F10` / `Ctrl+F2` |
-| Tests uitvoeren | `Ctrl+Shift+F10` |
-| Debuggen / breakpoint | `Shift+F9` / `Ctrl+F8` |
-| Breakpoint-voorwaarde | `Ctrl+Shift+F8` |
-| Stap in / over / uit | `F7` / `F8` / `Shift+F8` |
-| Hervatten / stoppen | `F9` / `Ctrl+F2` |
-| HTTP-verzoek (in `.http`) / SQL (in `.sql`) | `Ctrl+Enter` |
+| Run / stop | `Shift+F10` / `Ctrl+F2` |
+| Run tests | `Ctrl+Shift+F10` |
+| Debug / breakpoint | `Shift+F9` / `Ctrl+F8` |
+| Breakpoint condition | `Ctrl+Shift+F8` |
+| Step into / over / out | `F7` / `F8` / `Shift+F8` |
+| Resume / stop | `F9` / `Ctrl+F2` |
+| HTTP request (in `.http`) / SQL (in `.sql`) | `Ctrl+Enter` |
 | Commit / push / pull | `Ctrl+K` / `Ctrl+Shift+K` / `Ctrl+T` |
-| Bestand uploaden naar server | `Ctrl+Alt+Shift+U` |
-| Afbeelding zoomen | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, `Ctrl+scrollwiel` |
+| Upload file to server | `Ctrl+Alt+Shift+U` |
+| Zoom image | `Ctrl+=` / `Ctrl+-` / `Ctrl+0`, `Ctrl+scroll wheel` |
 
 </details>
 
-<details open>
-<summary><b>Panelen en vensters</b></summary>
+<details>
+<summary><b>Panels and windows</b></summary>
 
-| Paneel | Toets |
+| Panel | Key |
 |---|---|
-| Project / structuur / terminal | `Alt+1` / `Alt+7` / `Alt+F12` |
-| Debug / problemen / Git | `Alt+5` / `Alt+6` / `Alt+0` |
+| Project / structure / terminal | `Alt+1` / `Alt+7` / `Alt+F12` |
+| Debug / problems / Git | `Alt+5` / `Alt+6` / `Alt+0` |
 | Database / deployment | `Alt+8` / `Alt+9` |
 | Claude Code | `Ctrl+Shift+I` |
-| Volgend thema | `Ctrl+Alt+T` |
-| Instellingen | `Ctrl+Alt+S` |
-| Alle sneltoetsen | `F1` |
+| Next theme | `Ctrl+Alt+T` |
+| Settings | `Ctrl+Alt+S` |
+| All shortcuts | `F1` |
 
 </details>
 
----
+## 🆕 What's new
 
-## 🛠️ Zelf bouwen
+### 1.4.0
+- 🗄️ **Database drivers like in PhpStorm:** MySQL/MariaDB, PostgreSQL and, new, **SQL Server** and **DuckDB** download with one click (*Download driver*), verified and without a restart. SuosStorm itself gets smaller as a result.
 
-### Op Windows
+<details>
+<summary><b>Earlier versions (1.0.0 – 1.3.0)</b></summary>
 
-1. Installeer Rust via <https://rustup.rs> en kies de standaard (MSVC) toolchain. De installer biedt de *Visual Studio C++ Build Tools* aan als die ontbreken; die zijn nodig.
-2. Bouw in deze map:
+### 1.3.0
+- ⚡ **New look:** a new logo and icon, the Vice City theme in storm tints (storm indigo, bandana pink, lightning cyan) and a welcome screen with thunderclouds and lightning over the sunset.
+- 🥚 **`/buddy`** in the Claude panel: your own ASCII companion next to the input.
+
+### 1.2.0
+- 🛡️ **Restricted mode** for unknown projects, and security improvements.
+- Update status in *About SuosStorm*; the bottom panel remembers its height.
+
+### 1.1.0
+- 🤖 **Claude Code panel** and a right-click menu in the editor.
+
+### 1.0.0
+- 🎉 First release for Windows, macOS and Linux.
+
+</details>
+
+All details are on the [Releases](https://github.com/jmsuos/SuosStorm/releases) page.
+
+## 🔐 Security and privacy
+
+| What | How |
+|---|---|
+| Updates | Downloaded from GitHub Releases and only installed when `SHA256SUMS` carries a valid Ed25519 signature by a key built into SuosStorm. |
+| Database drivers | Checked the same way as updates (SHA256SUMS and signature) before they're used. |
+| Unknown projects | Open in restricted mode. |
+| Passwords | Database passwords aren't stored (asked once per session); FTP passwords only stay in memory. SFTP uses your SSH key or ssh-agent. |
+| Debugger | Listens only on `127.0.0.1` unless you tick *Also from outside*. |
+| Claude Code | Four permission levels; whatever the chosen level doesn't allow is refused and reported. |
+
+## 🚧 Known limitations
+
+SuosStorm is a light editor, not a full PhpStorm.
+
+- **Interface language:** the app is in Dutch only for now.
+- **Refactorings** such as move or extract method only come from the language server (*Language server refactorings…*); SuosStorm itself only knows rename and extract variable.
+- **Database:** view and query, but no editable tables, schema designer or SSH tunnel (yet).
+- **Debugger:** PHP (Xdebug), JavaScript/TypeScript (Node.js and Chromium browsers, with source maps) and Python (debugpy). Firefox, Safari and source maps with sections (`sections`) aren't supported.
+- **Terminal:** not a real console, so password prompts and full-screen programs like `vim` don't work.
+- **macOS:** the app isn't notarized yet (see [Download](#-download)).
+
+## 🔨 Building from source
+
+### On Windows
+
+1. Install Rust from <https://rustup.rs> and pick the default (MSVC) toolchain. The installer offers the *Visual Studio C++ Build Tools* if they're missing; they're needed.
+2. Build in this folder:
    ```bat
    build.bat
    ```
-   of `cargo build --release`.
-3. Het programma staat in `target\release\suosstorm.exe` (6 tot 10 MB, zonder verdere afhankelijkheden). Kopieer het waar je wilt.
+   or `cargo build --release`.
+3. The program is in `target\release\suosstorm.exe` (6 to 10 MB, with no further dependencies). Copy it wherever you like.
 
-De eerste build downloadt de dependencies en duurt een paar minuten; daarna gaat het snel.
+The first build downloads the dependencies and takes a few minutes; after that it's fast.
 
-### Op macOS en Linux
+### On macOS and Linux
 
-Met Rust geïnstalleerd werkt `cargo build --release` ook daar. De pakketten maak je met:
+With Rust installed, `cargo build --release` works there too. Make the packages with:
 
-- `installer/macos/build-app.sh` — universele `.app`, `.dmg` en `.zip`;
-- `installer/linux/build-linux.sh` — programma's voor amd64 en arm64 en `.deb`-pakketten (voor arm64 is `gcc-aarch64-linux-gnu` nodig).
+- `installer/macos/build-app.sh`: a universal `.app`, `.dmg` and `.zip`;
+- `installer/linux/build-linux.sh`: binaries for amd64 and arm64 and `.deb` packages (arm64 needs `gcc-aarch64-linux-gnu`).
 
-### Opdrachtregel
+### Command line
 
 ```bat
-suosstorm <map>              :: open een map als project
-suosstorm --thema neon       :: start met een thema (vice, neon, ocean, darcula)
-suosstorm --version          :: toon de versie
+suosstorm <folder>           :: open a folder as a project
+suosstorm --thema neon       :: start with a theme (vice, neon, ocean, darcula)
+suosstorm --version          :: show the version
 ```
 
 ### Tests
 
 ```bat
-cargo test                   :: alle unit tests
-cargo test -- --ignored      :: integratietests met echte git, taalservers en debuggers
+cargo test                   :: all unit tests
+cargo test -- --ignored      :: integration tests with real git, language servers and debuggers
 ```
 
-Voor de taalservertest zet je `SUOS_LSP_CSS` en/of `SUOS_LSP_PHP` (zie `src/lsp.rs`), voor Xdebug `SUOS_PHP` en voor debugpy `SUOS_PYTHON`.
+For the language server test set `SUOS_LSP_CSS` and/or `SUOS_LSP_PHP` (see `src/lsp.rs`), for Xdebug `SUOS_PHP` and for debugpy `SUOS_PYTHON`.
 
 <details>
-<summary><b>🔁 Releases via de pipeline</b></summary>
+<summary><b>🔁 Releases through the pipeline</b></summary>
 
-De workflow `.github/workflows/build.yml` draait bij elke push naar `main`, bij elke pull request en bij versietags:
+<br>
 
-1. **version** — de versie komt uit het bestand `VERSION` (`1.1.0-dev.<run>`), of uit de tag (`v1.1.1` → `1.1.1`).
-2. **linux**, **windows**, **macos** — tests en builds per systeem, met een rooktest: het `.deb`-pakket installeren, starten en verwijderen; de Windows-setup stil installeren, herinstalleren en verwijderen; de macOS-app starten en de `.dmg` koppelen.
-3. **release** — verzamelt alle bestanden, maakt `SHA256SUMS` en ondertekent die met het geheim `UPDATE_SIGNING_KEY` (Ed25519). Bij een tag `v*` maakt hij de GitHub-release met alle downloads.
+The `.github/workflows/build.yml` workflow runs on every push to `main`, every pull request and every version tag:
 
-Een release maken:
+1. **version**: the version comes from the `VERSION` file (`1.1.0-dev.<run>`), or from the tag (`v1.1.1` → `1.1.1`).
+2. **linux**, **windows**, **macos**: tests and builds per system, with a smoke test: install, start and remove the `.deb` package; silently install, reinstall and uninstall the Windows setup; start the macOS app and mount the `.dmg`.
+3. **release**: collects all files, makes `SHA256SUMS` and signs it with the `UPDATE_SIGNING_KEY` secret (Ed25519). On a `v*` tag it creates the GitHub release with all downloads.
+
+To publish a release:
 
 ```bat
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.4.1
+git push origin v1.4.1
 ```
 
-of maak op GitHub een release aan met een nieuwe tag `v…`. Bij elke andere run staan de builds als download bij de run (*Actions → run → Artifacts*).
+or create a release with a new `v…` tag on GitHub. Every other run keeps its builds as downloads with the run (*Actions → run → Artifacts*).
 
-**Ondertekenen:** de privésleutel staat alleen in het repositorygeheim `UPDATE_SIGNING_KEY`; de publieke sleutel staat in `installer/signing-keys.pem` en is ingebouwd in SuosStorm, dat daarom alleen ondertekende updates installeert. Een release op een tag zonder dat geheim faalt. Nieuwe sleutel (bijv. als het geheim kwijt is): maak een paar met `openssl genpkey -algorithm ed25519 -out release.pem` en `openssl pkey -in release.pem -pubout`, *voeg* de publieke sleutel toe aan `installer/signing-keys.pem` (laat de oude staan, zodat bestaande installaties de eerste release met de nieuwe sleutel nog vertrouwen — die moet dan nog met de oude sleutel ondertekend zijn, of gebruikers updaten één keer handmatig) en vervang het geheim.
+**Signing:** the private key is only in the `UPDATE_SIGNING_KEY` repository secret; the public key is in `installer/signing-keys.pem` and built into SuosStorm, which therefore only installs signed updates. A release on a tag without that secret fails. New key (e.g. if the secret is lost): make a pair with `openssl genpkey -algorithm ed25519 -out release.pem` and `openssl pkey -in release.pem -pubout`, *add* the public key to `installer/signing-keys.pem` (keep the old one, so existing installs still trust the first release with the new key — that release must then still be signed with the old key, or users update once by hand) and replace the secret.
 
 > [!IMPORTANT]
-> De updater haalt releases op zonder in te loggen. Bij een privérepository ziet hij daarom geen releases; bijwerken vanuit de app werkt pas als de repository (of een aparte repository voor de releases) openbaar is.
+> The updater fetches releases without signing in. With a private repository it sees no releases, so updating from the app only works when the repository (or a separate repository for the releases) is public.
 
 </details>
 
 <details>
-<summary><b>🎨 Huisstijl</b></summary>
+<summary><b>🎨 Branding</b></summary>
 
-Het logo (`assets/SuosStorm_full.png`) staat op het welkomstscherm en in *Over SuosStorm*, het icoon (`assets/SuosStorm_icon.png`) is het icoon van de `.exe`. Op kleine formaten (taakbalk, titelbalk, menubalk, ≤ 40 px) wordt een uitsnede van het gezicht gebruikt, omdat het volledige logo daar onleesbaar is. `build.rs` schaalt beide afbeeldingen bij het bouwen; vervang de bestanden en bouw opnieuw om de huisstijl aan te passen.
+<br>
 
-Toont Windows na het bijwerken nog het oude icoon, ververs dan de icooncache met `ie4uinit.exe -show` of maak een vastgezette taakbalk-snelkoppeling opnieuw aan.
+The logo (`assets/SuosStorm_full.png`) is on the welcome screen and in *About SuosStorm*; the icon (`assets/SuosStorm_icon.png`) is the `.exe` icon. At small sizes (taskbar, title bar, menu bar, ≤ 40 px) a crop of the face is used, because the full logo is unreadable there. `build.rs` scales both images at build time; replace the files and rebuild to change the branding.
+
+If Windows still shows the old icon after updating, refresh the icon cache with `ie4uinit.exe -show` or recreate a pinned taskbar shortcut.
 
 </details>
 
 <details>
-<summary><b>🗂️ Code-opbouw</b></summary>
+<summary><b>🗂️ Code layout</b></summary>
+
+<br>
 
 ```
 src/
-  main.rs          UI: panelen, tabs, editor, palette, dialogen, sneltoetsen
-  highlight.rs     tokenizer voor alle talen (zonder dependencies)
-  structure.rs     structuur/outline per taal
-  edit.rs          editorbewerkingen (dupliceren, commentaar, inspringen, aanvullen, zoeken)
-  project.rs       mappen lezen, indexeren, fuzzy zoeken, zoeken/vervangen in bestanden
-  terminal.rs      processen starten en uitvoer streamen
-  lsp.rs           LSP-client: taalservers starten, documenten synchroniseren, antwoorden ontleden
-  markup.rs        ingebouwde XML/HTML-foutcontrole
-  git.rs           git-opdrachten, status ontleden, regel-diff voor de kantlijn
-  debug.rs         PHP-debugger: DBGp-protocol (Xdebug), XML/base64, padkoppelingen
-  cdp.rs           JavaScript-debugger (Node.js en browser): Chrome DevTools Protocol via WebSocket
-  sourcemap.rs     source maps (VLQ), URL's en paden naar lokale bestanden
-  dap.rs           Python-debugger: Debug Adapter Protocol (debugpy)
-  jsdebug.rs       UI: browser starten, Python debuggen
-  fold.rs          code folding: inklapbare blokken per taal
-  editorconfig.rs  .editorconfig lezen (inspringing, regeleinden, witruimte)
-  history.rs       lokale geschiedenis en regel-diff (ook naast elkaar)
-  http.rs          .http-bestanden lezen en verzoeken uitvoeren via curl
-  testrun.rs       testframework herkennen, JUnit-XML en cargo-uitvoer lezen
-  theme.rs         thema's (alle kleuren) en contrastcontrole
-  deco.rs          decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
-  db.rs            databaseverbindingen (SQLite ingebouwd, MySQL/PostgreSQL/SQL Server/DuckDB via driverprogramma), SQL splitsen, CSV
-  drivers.rs       databasedrivers downloaden en controleren (release drivers-v1)
-  dbui.rs          UI: paneel Database, verbindingsvenster, balk boven .sql-bestanden
-  deploy.rs        deployment: SFTP/FTP/map-uploads, npm/Composer-scripts, docker ps
-  deployui.rs      UI: paneel Deployment (servers, scripts, Docker), servervenster
-  spell.rs         spellingcontrole: woorden uit commentaar/strings, systeemcontrole per platform
-  spellui.rs       UI: typfouten zoeken, golflijn, Alt+Enter-suggesties
-  update.rs        bijwerken via GitHub Releases: controleren, downloaden, SHA256SUMS en handtekening
-  updates.rs       UI: venster Bijwerken en de ⬆ in de statusbalk
-  claude.rs        Claude Code: `claude -p` met stream-json starten, uitvoer ontleden, gesprek bijhouden
-  claudeui.rs      UI: paneel Claude Code (gesprek, tools en diffs, modus, model)
-  buddy.rs         /buddy: maatje afleiden uit je account (wyhash/FNV + mulberry32), sprites, prompts
-  buddyui.rs       UI: maatje naast de invoer, tekstballon, aaien, kaart
-  media.rs         afbeeldingen decoderen en SVG tekenen (image, resvg)
-  markdown.rs      Markdown-parser voor het voorbeeld
-  viewer.rs        UI: afbeeldingsviewer en voorbeeld naast de editor
-  multi.rs         meerdere cursors: bewerken, verplaatsen, Alt+J, kolomselectie
-  cursors.rs       UI: toetsen en muis voor meerdere cursors
-  snippet.rs       live templates: syntaxis, standaardtemplates, invulplekken
-  emmet.rs         Emmet-afkortingen voor HTML en CSS
-  templates.rs     UI: uitklappen met Tab, invulplekken, venster Live templates
-  keymap.rs        eigen sneltoetsen en het venster Sneltoetsen aanpassen
-dbproto/           gedeelde typen en het stdin/stdout-protocol tussen SuosStorm en de databasedrivers
-drivers/mysql/     driverprogramma suosstorm-db-mysql (MySQL/MariaDB)
-drivers/postgres/  driverprogramma suosstorm-db-postgres (PostgreSQL)
-drivers/mssql/     driverprogramma suosstorm-db-mssql (Microsoft SQL Server, Azure SQL)
-drivers/duckdb/    driverprogramma suosstorm-db-duckdb (DuckDB, wordt meegebouwd uit C++)
-installer/         Windows-setup (Inno Setup), macOS-app, Linux-pakketten, ondertekensleutels
-build.rs           versie (VERSION / SUOS_VERSION) en huisstijl: schaalt de assets en maakt het .ico
+  main.rs          UI: panels, tabs, editor, palette, dialogs, shortcuts
+  highlight.rs     tokenizer for all languages (no dependencies)
+  structure.rs     structure/outline per language
+  edit.rs          editor operations (duplicate, comment, indent, complete, find)
+  project.rs       reading folders, indexing, fuzzy search, find/replace in files
+  terminal.rs      starting processes and streaming output
+  lsp.rs           LSP client: start language servers, sync documents, parse replies
+  markup.rs        built-in XML/HTML error checking
+  git.rs           git commands, status parsing, line diff for the gutter
+  debug.rs         PHP debugger: DBGp protocol (Xdebug), XML/base64, path mappings
+  cdp.rs           JavaScript debugger (Node.js and browser): Chrome DevTools Protocol over WebSocket
+  sourcemap.rs     source maps (VLQ), URLs and paths to local files
+  dap.rs           Python debugger: Debug Adapter Protocol (debugpy)
+  jsdebug.rs       UI: start the browser, debug Python
+  fold.rs          code folding: foldable blocks per language
+  editorconfig.rs  reading .editorconfig (indentation, line endings, whitespace)
+  history.rs       local history and line diff (also side by side)
+  http.rs          reading .http files and running requests through curl
+  testrun.rs       detecting test frameworks, reading JUnit XML and cargo output
+  theme.rs         themes (all colors) and contrast checks
+  deco.rs          decoration: gradients, synthwave sunset, neon lines
+  db.rs            database connections (SQLite built in, MySQL/PostgreSQL/SQL Server/DuckDB through driver programs), SQL splitting, CSV
+  drivers.rs       downloading and checking database drivers (release drivers-v1)
+  dbui.rs          UI: Database panel, connection dialog, bar above .sql files
+  deploy.rs        deployment: SFTP/FTP/folder uploads, npm/Composer scripts, docker ps
+  deployui.rs      UI: Deployment panel (servers, scripts, Docker), server dialog
+  spell.rs         spell checking: words from comments/strings, system checker per platform
+  spellui.rs       UI: finding typos, squiggles, Alt+Enter suggestions
+  update.rs        updating through GitHub Releases: check, download, SHA256SUMS and signature
+  updates.rs       UI: Update dialog and the ⬆ in the status bar
+  claude.rs        Claude Code: start `claude -p` with stream-json, parse output, keep the conversation
+  claudeui.rs      UI: Claude Code panel (conversation, tools and diffs, mode, model)
+  buddy.rs         /buddy: derive the companion from your account (wyhash/FNV + mulberry32), sprites, prompts
+  buddyui.rs       UI: companion next to the input, speech bubble, petting, card
+  media.rs         decoding images and drawing SVG (image, resvg)
+  markdown.rs      Markdown parser for the preview
+  viewer.rs        UI: image viewer and preview next to the editor
+  multi.rs         multiple cursors: editing, moving, Alt+J, column selection
+  cursors.rs       UI: keys and mouse for multiple cursors
+  snippet.rs       live templates: syntax, default templates, placeholders
+  emmet.rs         Emmet abbreviations for HTML and CSS
+  templates.rs     UI: expanding with Tab, placeholders, Live templates dialog
+  keymap.rs        custom shortcuts and the Customize shortcuts dialog
+dbproto/           shared types and the stdin/stdout protocol between SuosStorm and the database drivers
+drivers/mysql/     driver program suosstorm-db-mysql (MySQL/MariaDB)
+drivers/postgres/  driver program suosstorm-db-postgres (PostgreSQL)
+drivers/mssql/     driver program suosstorm-db-mssql (Microsoft SQL Server, Azure SQL)
+drivers/duckdb/    driver program suosstorm-db-duckdb (DuckDB, built from C++)
+installer/         Windows setup (Inno Setup), macOS app, Linux packages, signing keys
+build.rs           version (VERSION / SUOS_VERSION) and branding: scales the assets and makes the .ico
 ```
 
 </details>
 
----
+## 📜 License
 
-## 🚧 Wat (nog) niet
-
-SuosStorm is een lichte editor en geen volledige PhpStorm.
-
-- **Refactorings** zoals verplaatsen of methode extraheren komen alleen van de taalserver (*Refactorings van de taalserver…*); zelf kent SuosStorm alleen hernoemen en variabele extraheren.
-- **Database**: tonen en bevragen, maar (nog) geen bewerkbare tabellen, schema-ontwerper of SSH-tunnel.
-- **Debugger**: PHP (Xdebug), JavaScript/TypeScript (Node.js en Chromium-browsers, met source maps) en Python (debugpy). Firefox, Safari en source maps met secties (`sections`) worden niet ondersteund.
+SuosStorm is released under the **MIT license**. See [`LICENSE`](LICENSE) for the full text.
 
 ---
+
+## 🇳🇱 Nederlands
+
+**SuosStorm** is een lichtgewicht, native code-IDE in de geest van PhpStorm, voor Windows, macOS en Linux. Eén programma van een paar megabyte: geen Java, geen Electron, geen webview. Met taalservers, een debugger voor PHP, JavaScript/TypeScript en Python, Git, terminal, HTTP-client, testrunner, database, deployment en een Claude Code-paneel. De interface is in het Nederlands.
+
+### 📦 Downloaden
+Download de nieuwste versie bij [Releases](https://github.com/jmsuos/SuosStorm/releases/latest):
+- **Windows:** `SuosStorm-Setup-<versie>.exe` (installeert per gebruiker, zonder beheerdersrechten) of `SuosStorm-<versie>-portable.exe`.
+- **macOS 11+:** `SuosStorm-<versie>-macos.dmg`. Open de app de eerste keer met rechtsklik → *Open*.
+- **Ubuntu 22.04+ / Linux Mint 21+:** `sudo apt install ./suosstorm_<versie>_amd64.deb`, of `suosstorm-<versie>-linux.tar.gz` uitpakken en `./install.sh` draaien.
+
+SuosStorm werkt zichzelf bij en installeert alleen ondertekende updates.
+
+### 🚀 Aan de slag
+1. **Project openen:** *Bestand → Map openen…* (`Ctrl+Shift+O`), een map in het venster slepen, of `suosstorm <map>`.
+2. **Bestand zoeken:** twee keer `Shift` en een paar letters van de naam.
+3. **Taalservers installeren:** *Instellingen* (`Ctrl+Alt+S`) → *Taalservers* → *Installeren*, of in één keer met `npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright`.
+4. **Actie zoeken:** `Ctrl+Shift+A`. `F1` toont alle sneltoetsen (PhpStorm-stijl).
+5. **Thema kiezen:** `Ctrl+Alt+T` wisselt tussen Vice City, Neon Nacht, Ocean Drive en Darcula.
+
+Zelf bouwen: installeer Rust via <https://rustup.rs> en draai `build.bat` of `cargo build --release`.
+
+### 📜 Licentie
+[MIT](LICENSE).
 
 <div align="center">
 
+<br>
+
 <img src="assets/SuosStorm_icon.png" alt="" width="64">
 
-Gemaakt met 🦀 Rust, 🌴 neon en ⚡ een flinke storm · [MIT-licentie](LICENSE)
+<sub>Copyright © 2026 J.M. Suos · [MIT license](LICENSE)</sub>
 
 </div>
