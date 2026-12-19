@@ -454,7 +454,7 @@ Zet de cursor in een verzoek en druk **`Ctrl+Enter`** (of klik **▶ Uitvoeren**
 
 Open het paneel met **`Alt+8`**.
 
-1. **Verbinding toevoegen**: kies **MySQL/MariaDB** (optioneel met TLS), **PostgreSQL** of **SQLite** en vul de gegevens in. Het wachtwoord wordt niet opgeslagen; SuosStorm vraagt het één keer per sessie.
+1. **Verbinding toevoegen**: kies **MySQL/MariaDB**, **PostgreSQL** (beide optioneel met TLS) of **SQLite** en vul de gegevens in. Het wachtwoord wordt niet opgeslagen; SuosStorm vraagt het één keer per sessie.
 2. **Bladeren**: het paneel toont tabellen, views en kolommen (type, `not null`, primaire sleutel). **Dubbelklik** op een tabel om de inhoud te zien.
 3. **SQL uitvoeren**: kies in een `.sql`-bestand de verbinding in de balk boven de editor en druk **`Ctrl+Enter`**. Zonder selectie draait de opdracht onder de cursor; met een selectie alle opdrachten daarin, na elkaar (bij een fout stopt het).
 4. **Resultaten**: een tabel met de eerste 1000 rijen, `NULL` apart gemarkeerd. Klik een cel en `Ctrl+C`, kopieer als tab-gescheiden tekst of sla op als CSV.
@@ -462,7 +462,9 @@ Open het paneel met **`Alt+8`**.
 Aanvullen in `.sql`-bestanden kent de tabel- en kolomnamen van de actieve verbinding.
 
 > [!NOTE]
-> PostgreSQL werkt (nog) zonder TLS.
+> **Drivers, zoals in PhpStorm.** SQLite is ingebouwd. De drivers voor MySQL/MariaDB en PostgreSQL zijn losse programma's, zodat SuosStorm zelf klein blijft. De eerste keer dat je zo'n verbinding maakt, klik je op **⬇ Driver downloaden**. SuosStorm haalt de driver dan van GitHub (release `drivers-v1`), controleert hem net als een update (SHA256SUMS en handtekening) en gebruikt hem meteen, zonder herstart.
+>
+> Zonder internet kun je de driver ook zelf naast `SuosStorm.exe` zetten (bijv. `suosstorm-db-mysql.exe`). Zelf bouwen gaat met `cargo build --release -p suosstorm-db-mysql -p suosstorm-db-postgres`.
 
 ### 🚚 Deployment, scripts en Docker
 
@@ -752,7 +754,8 @@ src/
   testrun.rs       testframework herkennen, JUnit-XML en cargo-uitvoer lezen
   theme.rs         thema's (alle kleuren) en contrastcontrole
   deco.rs          decoratie: kleurverlopen, synthwave-zonsondergang, neonlijnen
-  db.rs            databaseverbindingen (SQLite, MySQL/MariaDB, PostgreSQL), SQL splitsen, CSV
+  db.rs            databaseverbindingen (SQLite ingebouwd, MySQL/PostgreSQL via driverprogramma), SQL splitsen, CSV
+  drivers.rs       databasedrivers downloaden en controleren (release drivers-v1)
   dbui.rs          UI: paneel Database, verbindingsvenster, balk boven .sql-bestanden
   deploy.rs        deployment: SFTP/FTP/map-uploads, npm/Composer-scripts, docker ps
   deployui.rs      UI: paneel Deployment (servers, scripts, Docker), servervenster
@@ -773,6 +776,9 @@ src/
   emmet.rs         Emmet-afkortingen voor HTML en CSS
   templates.rs     UI: uitklappen met Tab, invulplekken, venster Live templates
   keymap.rs        eigen sneltoetsen en het venster Sneltoetsen aanpassen
+dbproto/           gedeelde typen en het stdin/stdout-protocol tussen SuosStorm en de databasedrivers
+drivers/mysql/     driverprogramma suosstorm-db-mysql (MySQL/MariaDB)
+drivers/postgres/  driverprogramma suosstorm-db-postgres (PostgreSQL)
 installer/         Windows-setup (Inno Setup), macOS-app, Linux-pakketten, ondertekensleutels
 build.rs           versie (VERSION / SUOS_VERSION) en huisstijl: schaalt de assets en maakt het .ico
 ```

@@ -2,123 +2,22 @@
 //! en de structuur (tabellen en kolommen) ophalen. Elke verbinding draait op een eigen
 //! draad; de UI stuurt `Req` en krijgt `Resp` terug, zoals bij de terminal.
 //!
+//! SQLite is ingebouwd. MySQL/MariaDB en PostgreSQL draaien in een los driverprogramma
+//! (`suosstorm-db-mysql`, `suosstorm-db-postgres`; zie `suosstorm-dbproto` en
+//! `drivers.rs` voor het downloaden), waarmee deze draad via stdin/stdout praat.
+//!
 //! Wachtwoorden worden niet opgeslagen: ze blijven alleen in het geheugen zolang
-//! SuosStorm open is.
+//! SuosStorm open is, en gaan via stdin (niet de opdrachtregel) naar de driver.
 
-use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 #[cfg(feature = "database")]
 use std::time::Duration;
-use std::time::Instant;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum Driver {
-    #[default]
-    MySql,
-    Postgres,
-    Sqlite,
-}
-
-impl Driver {
-    pub const ALL: [Driver; 3] = [Driver::MySql, Driver::Postgres, Driver::Sqlite];
-    pub fn name(self) -> &'static str {
-        match self {
-            Driver::MySql => "MySQL / MariaDB",
-            Driver::Postgres => "PostgreSQL",
-            Driver::Sqlite => "SQLite",
-        }
-    }
-    pub fn default_port(self) -> u16 {
-        match self {
-            Driver::MySql => 3306,
-            Driver::Postgres => 5432,
-            Driver::Sqlite => 0,
-        }
-    }
-}
-
-/// Een opgeslagen verbinding (zonder wachtwoord).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct ConnCfg {
-    pub name: String,
-    pub driver: Driver,
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub database: String,
-    /// SQLite: pad naar het bestand
-    pub file: String,
-    /// MySQL: versleutelde verbinding (TLS)
-    pub tls: bool,
-}
-
-/// Draait de database op deze computer (dan is TLS niet nodig)?
-pub fn is_local_host(host: &str) -> bool {
-    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
-    h.is_empty() || h.eq_ignore_ascii_case("localhost") || h == "::1" || h.starts_with("127.")
-}
-impl ConnCfg {
-    pub fn new(driver: Driver) -> Self {
-        ConnCfg {
-            name: String::new(),
-            driver,
-            host: if driver == Driver::Sqlite { String::new() } else { "127.0.0.1".into() },
-            port: driver.default_port(),
-            user: match driver {
-                Driver::MySql => "root".into(),
-                Driver::Postgres => "postgres".into(),
-                Driver::Sqlite => String::new(),
-            },
-            database: String::new(),
-            file: String::new(),
-            tls: false,
-        }
-    }
-
-    /// Korte omschrijving voor de lijst.
-    pub fn summary(&self) -> String {
-        match self.driver {
-            Driver::Sqlite => self.file.clone(),
-            _ => {
-                let db = if self.database.is_empty() { String::new() } else { format!("/{}", self.database) };
-                format!("{}@{}:{}{db}", self.user, self.host, self.port)
-            }
-        }
-    }
-
-    pub fn needs_password(&self) -> bool {
-        self.driver != Driver::Sqlite
-    }
-}
-
-/// Resultaat van één opdracht.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct QueryResult {
-    pub sql: String,
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
-    /// aantal gewijzigde rijen (bij INSERT/UPDATE/DELETE/…)
-    pub affected: Option<u64>,
-    /// er waren meer rijen dan `limit`
-    pub truncated: bool,
-    pub ms: u128,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TableInfo {
-    pub name: String,
-    pub view: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ColumnInfo {
-    pub name: String,
-    pub typ: String,
-    pub nullable: bool,
-    pub key: bool,
-}
+pub use suosstorm_dbproto::{is_local_host, ColumnInfo, ConnCfg, Driver, QueryResult, TableInfo};
+use suosstorm_dbproto::{read_msg, write_msg, Conn, FromDriver, ToDriver, PROTOCOL};
 
 pub enum Req {
     Query(String, usize),
@@ -136,7 +35,7 @@ pub enum Resp {
 
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
 
-/// Een open verbinding: de draad stopt zodra `Session` wordt weggegooid.
+/// Een open verbinding: de draad (en een driverprogramma) stopt zodra `Session` wordt weggegooid.
 pub struct Session {
     tx: Sender<Req>,
     pub rx: Receiver<Resp>,
@@ -147,6 +46,43 @@ impl Session {
         self.tx.send(r).is_ok()
     }
 }
+
+// ───────────── drivers zoeken ─────────────
+
+static DRIVERS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Map waarin gedownloade drivers staan (eenmalig bij het starten gezet).
+pub fn set_drivers_dir(dir: PathBuf) {
+    let _ = DRIVERS_DIR.set(dir);
+}
+
+pub fn drivers_dir() -> Option<&'static PathBuf> {
+    DRIVERS_DIR.get()
+}
+
+/// Bestandsnaam van een driverprogramma op dit platform.
+pub fn helper_file(helper: &str) -> String {
+    format!("{helper}{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Het driverprogramma voor `driver`: naast SuosStorm zelf (eigen build, of handmatig
+/// neergezet) of in de map met gedownloade drivers. `None` voor SQLite of als hij ontbreekt.
+pub fn driver_path(driver: Driver) -> Option<PathBuf> {
+    let file = helper_file(driver.helper()?);
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(&file)));
+    beside.into_iter().chain(drivers_dir().map(|d| d.join(&file))).find(|p| p.is_file())
+}
+
+/// Heeft deze soort verbinding een driver nodig die er (nog) niet is?
+pub fn driver_missing(driver: Driver) -> bool {
+    driver.helper().is_some() && driver_path(driver).is_none()
+}
+
+pub fn missing_text(driver: Driver) -> String {
+    format!("De driver voor {} is nog niet geïnstalleerd.", driver.name())
+}
+
+// ───────────── verbinden ─────────────
 
 /// Start een verbinding op een eigen draad; het antwoord (`Connected` of `Failed`) komt via `rx`.
 pub fn connect(cfg: &ConnCfg, password: &str, repaint: Repaint) -> Session {
@@ -160,7 +96,11 @@ pub fn connect(cfg: &ConnCfg, password: &str, repaint: Repaint) -> Session {
             repaint();
             ok
         };
-        let mut conn = match open(&cfg, &password) {
+        if cfg.driver.helper().is_some() {
+            helper_session(&cfg, password, req_rx, &send);
+            return;
+        }
+        let mut conn = match open_builtin(&cfg) {
             Ok(c) => c,
             Err(e) => {
                 send(Resp::Failed(e));
@@ -172,7 +112,7 @@ pub fn connect(cfg: &ConnCfg, password: &str, repaint: Repaint) -> Session {
         }
         while let Ok(req) = req_rx.recv() {
             let r = match req {
-                Req::Query(sql, limit) => Resp::Result(run(conn.as_mut(), &sql, limit)),
+                Req::Query(sql, limit) => Resp::Result(suosstorm_dbproto::run(conn.as_mut(), &sql, limit)),
                 Req::Tables => Resp::Tables(conn.tables()),
                 Req::Columns(t) => {
                     let c = conn.columns(&t);
@@ -187,42 +127,96 @@ pub fn connect(cfg: &ConnCfg, password: &str, repaint: Repaint) -> Session {
     Session { tx, rx }
 }
 
-fn run(conn: &mut dyn Conn, sql: &str, limit: usize) -> Result<QueryResult, String> {
-    let t = Instant::now();
-    let mut r = conn.query(sql, limit)?;
-    r.sql = sql.to_string();
-    r.ms = t.elapsed().as_millis();
-    Ok(r)
+/// Start het driverprogramma en vertaalt `Req`/`Resp` naar het protocol.
+fn helper_session(cfg: &ConnCfg, password: String, req_rx: Receiver<Req>, send: &dyn Fn(Resp) -> bool) {
+    let Some(path) = driver_path(cfg.driver) else {
+        send(Resp::Failed(missing_text(cfg.driver)));
+        return;
+    };
+    let mut cmd = Command::new(&path);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).current_dir(std::env::temp_dir());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            send(Resp::Failed(format!("Kon de driver {} niet starten: {e}", path.display())));
+            return;
+        }
+    };
+    let out = BufReader::new(child.stdout.take().unwrap());
+    let inp = child.stdin.take().unwrap();
+    talk(out, inp, cfg, password, req_rx, send);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
-trait Conn: Send {
-    fn version(&mut self) -> String;
-    fn query(&mut self, sql: &str, limit: usize) -> Result<QueryResult, String>;
-    fn tables(&mut self) -> Result<Vec<TableInfo>, String>;
-    fn columns(&mut self, table: &str) -> Result<Vec<ColumnInfo>, String>;
+/// Het gesprek met een driver (los van het proces, zodat het te testen is).
+fn talk(mut out: impl BufRead, mut inp: impl Write, cfg: &ConnCfg, password: String, req_rx: Receiver<Req>, send: &dyn Fn(Resp) -> bool) {
+    let stopped = || format!("De driver voor {} is onverwacht gestopt.", cfg.driver.name());
+    match read_msg::<FromDriver>(&mut out) {
+        Ok(Some(FromDriver::Hello { protocol, .. })) if protocol == PROTOCOL => {}
+        Ok(Some(FromDriver::Hello { .. })) => {
+            send(Resp::Failed(format!("De driver voor {} past niet bij deze SuosStorm; download hem opnieuw.", cfg.driver.name())));
+            return;
+        }
+        _ => {
+            send(Resp::Failed(stopped()));
+            return;
+        }
+    }
+    if write_msg(&mut inp, &ToDriver::Open { cfg: cfg.clone(), password }).is_err() {
+        send(Resp::Failed(stopped()));
+        return;
+    }
+    match read_msg::<FromDriver>(&mut out) {
+        Ok(Some(FromDriver::Connected { version })) => {
+            if !send(Resp::Connected(version)) {
+                return;
+            }
+        }
+        Ok(Some(FromDriver::Failed { error })) => {
+            send(Resp::Failed(error));
+            return;
+        }
+        _ => {
+            send(Resp::Failed(stopped()));
+            return;
+        }
+    }
+    while let Ok(req) = req_rx.recv() {
+        let msg = match req {
+            Req::Query(sql, limit) => ToDriver::Query { sql, limit },
+            Req::Tables => ToDriver::Tables,
+            Req::Columns(table) => ToDriver::Columns { table },
+        };
+        let r = match write_msg(&mut inp, &msg).ok().and_then(|_| read_msg::<FromDriver>(&mut out).ok().flatten()) {
+            Some(FromDriver::Result(r)) => Resp::Result(r),
+            Some(FromDriver::Tables(t)) => Resp::Tables(t),
+            Some(FromDriver::Columns { table, result }) => Resp::Columns(table, result),
+            Some(FromDriver::Failed { error }) => Resp::Failed(error),
+            _ => {
+                send(Resp::Failed(stopped()));
+                return;
+            }
+        };
+        if !send(r) {
+            return;
+        }
+    }
 }
 
 #[cfg(feature = "database")]
-fn open(cfg: &ConnCfg, password: &str) -> Result<Box<dyn Conn>, String> {
-    match cfg.driver {
-        Driver::Sqlite => sqlite::open(cfg),
-        Driver::MySql => my::open(cfg, password),
-        Driver::Postgres => pg::open(cfg, password),
-    }
+fn open_builtin(cfg: &ConnCfg) -> Result<Box<dyn Conn>, String> {
+    sqlite::open(cfg)
 }
 
 #[cfg(not(feature = "database"))]
-fn open(_cfg: &ConnCfg, _password: &str) -> Result<Box<dyn Conn>, String> {
-    Err("Deze build van SuosStorm heeft geen databaseondersteuning (feature \"database\").".into())
-}
-
-/// Tekst van een rij-waarde inkorten voor weergave in een cel.
-#[cfg(feature = "database")]
-fn blob_text(b: &[u8]) -> String {
-    match std::str::from_utf8(b) {
-        Ok(s) => s.to_string(),
-        Err(_) => format!("<binair, {} bytes>", b.len()),
-    }
+fn open_builtin(_cfg: &ConnCfg) -> Result<Box<dyn Conn>, String> {
+    Err("Deze build van SuosStorm heeft geen SQLite-ondersteuning (feature \"database\").".into())
 }
 
 /// Zet aanhalingstekens om een naam (tabel/kolom) voor deze database.
@@ -239,6 +233,7 @@ pub fn quote_ident(driver: Driver, name: &str) -> String {
 mod sqlite {
     use super::*;
     use rusqlite::types::ValueRef;
+    use suosstorm_dbproto::blob_text;
 
     pub struct Lite(rusqlite::Connection);
 
@@ -302,268 +297,6 @@ mod sqlite {
                     typ: row[2].clone().unwrap_or_default(),
                     nullable: row[3].as_deref() != Some("1"),
                     key: row[5].as_deref().map(|p| p != "0").unwrap_or(false),
-                })
-                .collect())
-        }
-    }
-}
-
-// ───────────── MySQL / MariaDB ─────────────
-
-#[cfg(feature = "database")]
-mod my {
-    use super::*;
-    use mysql::prelude::Queryable;
-    use mysql::Value;
-
-    pub struct My(mysql::Conn);
-
-    pub fn open(cfg: &ConnCfg, password: &str) -> Result<Box<dyn Conn>, String> {
-        let mut o = mysql::OptsBuilder::new()
-            .ip_or_hostname(Some(cfg.host.trim()))
-            .tcp_port(cfg.port)
-            .user(Some(cfg.user.trim()))
-            .pass(Some(password))
-            .prefer_socket(false)
-            .tcp_connect_timeout(Some(Duration::from_secs(8)));
-        if !cfg.database.trim().is_empty() {
-            o = o.db_name(Some(cfg.database.trim()));
-        }
-        if cfg.tls {
-            o = o.ssl_opts(Some(mysql::SslOpts::default()));
-        }
-        let c = mysql::Conn::new(o).map_err(|e| e.to_string())?;
-        Ok(Box::new(My(c)))
-    }
-
-    fn val(v: Value) -> Option<String> {
-        Some(match v {
-            Value::NULL => return None,
-            Value::Bytes(b) => blob_text(&b),
-            Value::Int(i) => i.to_string(),
-            Value::UInt(u) => u.to_string(),
-            Value::Float(f) => f.to_string(),
-            Value::Double(f) => f.to_string(),
-            Value::Date(y, m, d, h, mi, s, us) => {
-                if (h, mi, s, us) == (0, 0, 0, 0) {
-                    format!("{y:04}-{m:02}-{d:02}")
-                } else if us == 0 {
-                    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
-                } else {
-                    format!("{y:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}.{us:06}")
-                }
-            }
-            Value::Time(neg, d, h, mi, s, us) => {
-                let hours = d * 24 + h as u32;
-                let sign = if neg { "-" } else { "" };
-                if us == 0 {
-                    format!("{sign}{hours:02}:{mi:02}:{s:02}")
-                } else {
-                    format!("{sign}{hours:02}:{mi:02}:{s:02}.{us:06}")
-                }
-            }
-        })
-    }
-
-    impl Conn for My {
-        fn version(&mut self) -> String {
-            let (a, b, c) = self.0.server_version();
-            format!("MySQL/MariaDB {a}.{b}.{c}")
-        }
-
-        fn query(&mut self, sql: &str, limit: usize) -> Result<QueryResult, String> {
-            let mut qr = self.0.query_iter(sql).map_err(|e| e.to_string())?;
-            let mut out = QueryResult::default();
-            let mut affected = 0u64;
-            let mut any_rows = false;
-            while let Some(set) = qr.iter() {
-                let cols: Vec<String> = set.columns().as_ref().iter().map(|c| c.name_str().into_owned()).collect();
-                affected += set.affected_rows();
-                if !cols.is_empty() && !any_rows {
-                    any_rows = true;
-                    out.columns = cols;
-                    for row in set {
-                        let row = row.map_err(|e| e.to_string())?;
-                        if out.rows.len() >= limit {
-                            out.truncated = true;
-                            continue;
-                        }
-                        out.rows.push(row.unwrap().into_iter().map(val).collect());
-                    }
-                } else {
-                    for row in set {
-                        row.map_err(|e| e.to_string())?;
-                    }
-                }
-            }
-            if !any_rows {
-                out.affected = Some(affected);
-            }
-            Ok(out)
-        }
-
-        fn tables(&mut self) -> Result<Vec<TableInfo>, String> {
-            let r = self.query(
-                "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME",
-                100_000,
-            )?;
-            if r.rows.is_empty() {
-                // geen database gekozen: toon de databases
-                let dbs = self.query("SHOW DATABASES", 10_000)?;
-                if self.0.query_first::<Option<String>, _>("SELECT DATABASE()").ok().flatten().flatten().is_none() {
-                    return Err(format!(
-                        "Geen database gekozen. Vul een database in bij de verbinding. Beschikbaar: {}",
-                        dbs.rows.iter().filter_map(|r| r[0].clone()).collect::<Vec<_>>().join(", ")
-                    ));
-                }
-            }
-            Ok(r.rows.into_iter().map(|row| TableInfo { name: row[0].clone().unwrap_or_default(), view: row[1].as_deref() == Some("VIEW") }).collect())
-        }
-
-        fn columns(&mut self, table: &str) -> Result<Vec<ColumnInfo>, String> {
-            let t = table.replace('\'', "''");
-            let r = self.query(
-                &format!(
-                    "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_KEY FROM information_schema.COLUMNS \
-                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{t}' ORDER BY ORDINAL_POSITION"
-                ),
-                10_000,
-            )?;
-            Ok(r.rows
-                .into_iter()
-                .map(|row| ColumnInfo {
-                    name: row[0].clone().unwrap_or_default(),
-                    typ: row[1].clone().unwrap_or_default(),
-                    nullable: row[2].as_deref() == Some("YES"),
-                    key: row[3].as_deref() == Some("PRI"),
-                })
-                .collect())
-        }
-    }
-}
-
-// ───────────── PostgreSQL ─────────────
-
-#[cfg(feature = "database")]
-mod pg {
-    use super::*;
-    use postgres::SimpleQueryMessage;
-
-    pub struct Pg(postgres::Client);
-
-    pub fn open(cfg: &ConnCfg, password: &str) -> Result<Box<dyn Conn>, String> {
-        let mut c = postgres::Config::new();
-        c.host(cfg.host.trim()).port(cfg.port).user(cfg.user.trim()).password(password).connect_timeout(Duration::from_secs(8));
-        c.application_name("SuosStorm");
-        if !cfg.database.trim().is_empty() {
-            c.dbname(cfg.database.trim());
-        }
-        let client = if cfg.tls {
-            // TLS verplicht, certificaat gecontroleerd tegen de Mozilla-rootcertificaten
-            c.ssl_mode(postgres::config::SslMode::Require);
-            let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-            let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(|e| e.to_string())?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            c.connect(tokio_postgres_rustls::MakeRustlsConnect::new(tls)).map_err(|e| e.to_string())?
-        } else {
-            c.ssl_mode(postgres::config::SslMode::Disable);
-            c.connect(postgres::NoTls).map_err(|e| {
-                let s = e.to_string();
-                if s.contains("SSL") || s.contains("ssl") {
-                    format!("{s} (zet 'Versleutelde verbinding (TLS)' aan)")
-                } else {
-                    s
-                }
-            })?
-        };
-        Ok(Box::new(Pg(client)))
-    }
-
-    impl Conn for Pg {
-        fn version(&mut self) -> String {
-            self.0
-                .simple_query("SHOW server_version")
-                .ok()
-                .and_then(|m| {
-                    m.into_iter().find_map(|x| match x {
-                        SimpleQueryMessage::Row(r) => r.get(0).map(|v| format!("PostgreSQL {v}")),
-                        _ => None,
-                    })
-                })
-                .unwrap_or_else(|| "PostgreSQL".into())
-        }
-
-        fn query(&mut self, sql: &str, limit: usize) -> Result<QueryResult, String> {
-            let msgs = self.0.simple_query(sql).map_err(|e| match e.as_db_error() {
-                Some(d) => format!("{}: {}", d.code().code(), d.message()),
-                None => e.to_string(),
-            })?;
-            let mut out = QueryResult::default();
-            let mut affected = None;
-            let mut have_set = false;
-            for m in msgs {
-                match m {
-                    SimpleQueryMessage::RowDescription(cols) => {
-                        if !have_set {
-                            out.columns = cols.iter().map(|c| c.name().to_string()).collect();
-                            have_set = true;
-                        }
-                    }
-                    SimpleQueryMessage::Row(r) => {
-                        if out.columns.is_empty() {
-                            out.columns = r.columns().iter().map(|c| c.name().to_string()).collect();
-                            have_set = true;
-                        }
-                        if out.rows.len() >= limit {
-                            out.truncated = true;
-                            continue;
-                        }
-                        out.rows.push((0..r.len()).map(|i| r.get(i).map(String::from)).collect());
-                    }
-                    SimpleQueryMessage::CommandComplete(n) => {
-                        if !have_set {
-                            affected = Some(n);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            out.affected = affected;
-            Ok(out)
-        }
-
-        fn tables(&mut self) -> Result<Vec<TableInfo>, String> {
-            let r = self.query(
-                "SELECT CASE WHEN table_schema = 'public' THEN table_name ELSE table_schema || '.' || table_name END, table_type \
-                 FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1",
-                100_000,
-            )?;
-            Ok(r.rows.into_iter().map(|row| TableInfo { name: row[0].clone().unwrap_or_default(), view: row[1].as_deref() == Some("VIEW") }).collect())
-        }
-
-        fn columns(&mut self, table: &str) -> Result<Vec<ColumnInfo>, String> {
-            let (schema, name) = table.split_once('.').unwrap_or(("public", table));
-            let (s, t) = (schema.replace('\'', "''"), name.replace('\'', "''"));
-            let r = self.query(
-                &format!(
-                    "SELECT c.column_name, c.data_type, c.is_nullable, \
-                     EXISTS (SELECT 1 FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage k \
-                       ON tc.constraint_name = k.constraint_name AND tc.table_schema = k.table_schema \
-                       WHERE tc.constraint_type = 'PRIMARY KEY' AND k.table_schema = c.table_schema AND k.table_name = c.table_name AND k.column_name = c.column_name) \
-                     FROM information_schema.columns c WHERE c.table_schema = '{s}' AND c.table_name = '{t}' ORDER BY c.ordinal_position"
-                ),
-                10_000,
-            )?;
-            Ok(r.rows
-                .into_iter()
-                .map(|row| ColumnInfo {
-                    name: row[0].clone().unwrap_or_default(),
-                    typ: row[1].clone().unwrap_or_default(),
-                    nullable: row[2].as_deref() == Some("YES"),
-                    key: row[3].as_deref() == Some("t"),
                 })
                 .collect())
         }
@@ -704,6 +437,7 @@ pub fn to_tsv(r: &QueryResult) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn splitting() {
@@ -792,12 +526,74 @@ mod tests {
     fn failed_connections() {
         let s = connect(&ConnCfg::new(Driver::Sqlite), "", Arc::new(|| {}));
         assert!(matches!(s.rx.recv_timeout(Duration::from_secs(5)).unwrap(), Resp::Failed(_)));
-        // niemand luistert op poort 1
-        let cfg = ConnCfg { port: 1, ..ConnCfg::new(Driver::MySql) };
-        let s = connect(&cfg, "x", Arc::new(|| {}));
-        assert!(matches!(s.rx.recv_timeout(Duration::from_secs(20)).unwrap(), Resp::Failed(_)));
-        let cfg = ConnCfg { port: 1, ..ConnCfg::new(Driver::Postgres) };
-        let s = connect(&cfg, "x", Arc::new(|| {}));
-        assert!(matches!(s.rx.recv_timeout(Duration::from_secs(20)).unwrap(), Resp::Failed(_)));
+        // zonder driver (of met driver: niemand luistert op poort 1) mislukt het netjes
+        for d in [Driver::MySql, Driver::Postgres] {
+            let cfg = ConnCfg { port: 1, ..ConnCfg::new(d) };
+            let s = connect(&cfg, "x", Arc::new(|| {}));
+            assert!(matches!(s.rx.recv_timeout(Duration::from_secs(20)).unwrap(), Resp::Failed(_)));
+        }
+    }
+
+    struct Fake;
+    impl Conn for Fake {
+        fn version(&mut self) -> String {
+            "Nep 2".into()
+        }
+        fn query(&mut self, sql: &str, _limit: usize) -> Result<QueryResult, String> {
+            Ok(QueryResult { columns: vec![sql.into()], ..Default::default() })
+        }
+        fn tables(&mut self) -> Result<Vec<TableInfo>, String> {
+            Ok(vec![TableInfo { name: "t".into(), view: true }])
+        }
+        fn columns(&mut self, _t: &str) -> Result<Vec<ColumnInfo>, String> {
+            Err("geen kolommen".into())
+        }
+    }
+
+    fn fake_open(_cfg: &ConnCfg, pw: &str) -> Result<Box<dyn Conn>, String> {
+        if pw == "geheim" {
+            Ok(Box::new(Fake))
+        } else {
+            Err("verkeerd wachtwoord".into())
+        }
+    }
+
+    /// Het gesprek met een driver over echte pijpen, met de driverlus uit dbproto ertegenover.
+    fn with_fake_driver(password: &str) -> (Sender<Req>, Receiver<Resp>) {
+        let (to_client_r, to_client_w) = std::io::pipe().unwrap();
+        let (to_driver_r, to_driver_w) = std::io::pipe().unwrap();
+        std::thread::spawn(move || suosstorm_dbproto::serve("nep", "0", fake_open, BufReader::new(to_driver_r), to_client_w));
+        let (tx, req_rx) = channel();
+        let (resp_tx, rx) = channel();
+        let pw = password.to_string();
+        std::thread::spawn(move || {
+            let cfg = ConnCfg::new(Driver::MySql);
+            talk(BufReader::new(to_client_r), to_driver_w, &cfg, pw, req_rx, &|r| resp_tx.send(r).is_ok());
+        });
+        (tx, rx)
+    }
+
+    #[test]
+    fn helper_protocol() {
+        let wait = |rx: &Receiver<Resp>| rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (tx, rx) = with_fake_driver("geheim");
+        assert!(matches!(wait(&rx), Resp::Connected(v) if v == "Nep 2"));
+        tx.send(Req::Query("SELECT 7".into(), 10)).unwrap();
+        assert!(matches!(wait(&rx), Resp::Result(Ok(r)) if r.columns == ["SELECT 7"] && r.sql == "SELECT 7"));
+        tx.send(Req::Tables).unwrap();
+        assert!(matches!(wait(&rx), Resp::Tables(Ok(t)) if t[0].view));
+        tx.send(Req::Columns("t".into())).unwrap();
+        assert!(matches!(wait(&rx), Resp::Columns(t, Err(e)) if t == "t" && e == "geen kolommen"));
+        drop(tx);
+
+        let (_tx, rx) = with_fake_driver("fout");
+        assert!(matches!(wait(&rx), Resp::Failed(e) if e == "verkeerd wachtwoord"));
+    }
+
+    #[test]
+    fn helper_lookup() {
+        assert_eq!(driver_path(Driver::Sqlite), None);
+        assert!(!driver_missing(Driver::Sqlite));
+        assert!(helper_file("suosstorm-db-mysql").starts_with("suosstorm-db-mysql"));
     }
 }

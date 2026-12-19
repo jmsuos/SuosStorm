@@ -5,6 +5,7 @@
 use super::*;
 use crate::db::{self, ConnCfg, Driver, Req, Resp};
 use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Zoveel rijen haalt een opdracht hooguit op.
 pub const ROW_LIMIT: usize = 1000;
@@ -53,6 +54,58 @@ pub struct DbState {
     pub edit: Option<EditConn>,
     /// wachtwoord vragen: (verbinding, invoer)
     pub ask_pw: Option<(String, String)>,
+    /// drivers die nu gedownload worden
+    pub downloads: HashMap<Driver, Download>,
+    /// laatste downloadfout per driver
+    pub dl_error: HashMap<Driver, String>,
+}
+
+/// Een driver die gedownload wordt (op een eigen draad).
+pub struct Download {
+    rx: std::sync::mpsc::Receiver<Result<PathBuf, String>>,
+    /// (gedaan, totaal) in bytes
+    progress: Arc<(AtomicU64, AtomicU64)>,
+    ctx: egui::Context,
+}
+
+/// Wat het driverregeltje toont.
+#[derive(Clone)]
+enum DriverRow {
+    Ready,
+    Missing(Option<String>),
+    Busy(u64, u64),
+}
+
+fn mb(b: u64) -> String {
+    format!("{:.1}", b as f64 / 1_048_576.0).replace('.', ",")
+}
+
+/// Regel met de status van de driver en de knop "Driver downloaden"; `true` als erop geklikt is.
+fn driver_row_ui(ui: &mut egui::Ui, d: Driver, row: DriverRow) -> bool {
+    let mut clicked = false;
+    match row {
+        DriverRow::Ready => {}
+        DriverRow::Busy(done, total) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                let size = if total > 0 { format!(" {} / {} MB", mb(done), mb(total)) } else { String::new() };
+                ui.label(RichText::new(format!("Driver voor {} downloaden…{size}", d.name())).color(th().text_dim));
+            });
+        }
+        DriverRow::Missing(err) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("⚠ {}", db::missing_text(d))).color(th().warn));
+                clicked = ui
+                    .button("⬇ Driver downloaden")
+                    .on_hover_text("Eenmalig downloaden van GitHub (gecontroleerd zoals een update); daarna direct te gebruiken, zonder herstart.")
+                    .clicked();
+            });
+            if let Some(e) = err {
+                ui.label(RichText::new(format!("✖ {e}")).small().color(th().err));
+            }
+        }
+    }
+    clicked
 }
 
 fn is_sql_tab(t: &Tab) -> bool {
@@ -68,6 +121,79 @@ impl Live {
 }
 
 impl SuosStorm {
+    fn driver_row(&self, d: Driver) -> DriverRow {
+        if let Some(dl) = self.db.downloads.get(&d) {
+            return DriverRow::Busy(dl.progress.0.load(Ordering::Relaxed), dl.progress.1.load(Ordering::Relaxed));
+        }
+        if db::driver_missing(d) {
+            return DriverRow::Missing(self.db.dl_error.get(&d).cloned());
+        }
+        DriverRow::Ready
+    }
+
+    /// Downloadt de driver op de achtergrond; verbindingen die hem gebruiken worden eerst verbroken.
+    pub(crate) fn db_download_driver(&mut self, ctx: &egui::Context, d: Driver) {
+        if self.db.downloads.contains_key(&d) {
+            return;
+        }
+        let Some(dir) = db::drivers_dir().cloned() else {
+            self.db.dl_error.insert(d, "Geen map voor drivers gevonden.".into());
+            return;
+        };
+        let users: Vec<String> = self.persist.db_conns.iter().filter(|c| c.driver == d).map(|c| c.name.clone()).collect();
+        for n in users {
+            self.db_disconnect(&n);
+        }
+        self.db.dl_error.remove(&d);
+        let progress = Arc::new((AtomicU64::new(0), AtomicU64::new(0)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (p, rp) = (progress.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = drivers::install(d, &dir, VERSION, &|done, total| {
+                p.0.store(done, Ordering::Relaxed);
+                p.1.store(total, Ordering::Relaxed);
+                rp.request_repaint();
+            });
+            let _ = tx.send(r);
+            rp.request_repaint();
+        });
+        self.db.downloads.insert(d, Download { rx, progress, ctx: ctx.clone() });
+    }
+
+    /// Afgeronde downloads verwerken; daarna opnieuw verbinden waar dat mislukt was.
+    fn poll_downloads(&mut self) {
+        let done: Vec<(Driver, Result<PathBuf, String>, egui::Context)> = self
+            .db
+            .downloads
+            .iter()
+            .filter_map(|(d, dl)| dl.rx.try_recv().ok().map(|r| (*d, r, dl.ctx.clone())))
+            .collect();
+        for (d, r, ctx) in done {
+            self.db.downloads.remove(&d);
+            match r {
+                Ok(_) => {
+                    let retry: Vec<String> = self
+                        .persist
+                        .db_conns
+                        .iter()
+                        .filter(|c| c.driver == d && matches!(self.db.live.get(&c.name).map(|l| &l.state), Some(LiveState::Failed(_))))
+                        .map(|c| c.name.clone())
+                        .collect();
+                    for n in retry {
+                        if let Some(l) = self.db.live.get_mut(&n) {
+                            l.state = LiveState::Off;
+                        }
+                        self.db_connect(&ctx, &n);
+                    }
+                    self.set_status(format!("Driver voor {} geïnstalleerd", d.name()), false);
+                }
+                Err(e) => {
+                    self.db.dl_error.insert(d, e);
+                }
+            }
+        }
+    }
+
     fn db_cfg(&self, name: &str) -> Option<ConnCfg> {
         self.persist.db_conns.iter().find(|c| c.name == name).cloned()
     }
@@ -83,6 +209,13 @@ impl SuosStorm {
         let Some(cfg) = self.db_cfg(name) else { return };
         let live = self.db.live.entry(name.to_string()).or_default();
         if matches!(live.state, LiveState::Connecting | LiveState::Connected(_)) {
+            return;
+        }
+        if db::driver_missing(cfg.driver) {
+            // eerst de driver downloaden (knop in de lijst)
+            live.state = LiveState::Failed(db::missing_text(cfg.driver));
+            live.queue.clear();
+            live.expanded = true;
             return;
         }
         let pw = match (&live.password, cfg.needs_password()) {
@@ -142,6 +275,7 @@ impl SuosStorm {
 
     /// Verwerkt antwoorden van alle verbindingen (elk frame).
     pub(crate) fn poll_db(&mut self) {
+        self.poll_downloads();
         let names: Vec<String> = self.db.live.keys().cloned().collect();
         for name in names {
             loop {
@@ -366,6 +500,8 @@ impl SuosStorm {
         let mut browse: Option<(String, String)> = None;
         let mut want_cols: Option<(String, String)> = None;
         let mut set_active: Option<String> = None;
+        let mut download: Option<Driver> = None;
+        let rows: HashMap<Driver, DriverRow> = Driver::ALL.into_iter().map(|d| (d, self.driver_row(d))).collect();
         let active = self.db_active_conn();
         egui::ScrollArea::vertical().id_source("db_tree").auto_shrink([false, false]).show(ui, |ui| {
             for (i, c) in self.persist.db_conns.iter().enumerate() {
@@ -423,7 +559,17 @@ impl SuosStorm {
                     });
                     ui.label(RichText::new(c.driver.name()).small().color(th().text_dim));
                 });
-                if let LiveState::Failed(e) = st {
+                let row = &rows[&c.driver];
+                if !matches!(row, DriverRow::Ready) {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| {
+                            if driver_row_ui(ui, c.driver, row.clone()) {
+                                download = Some(c.driver);
+                            }
+                        });
+                    });
+                } else if let LiveState::Failed(e) = st {
                     ui.label(RichText::new(format!("    {e}")).small().color(th().err));
                 }
                 if !expanded {
@@ -513,6 +659,9 @@ impl SuosStorm {
                     }
                 }
             }
+        }
+        if let Some(d) = download {
+            self.db_download_driver(ctx, d);
         }
         if let Some(n) = connect {
             let st = self.db.live.get(&n).map(|l| matches!(l.state, LiveState::Connected(_)));
@@ -698,11 +847,13 @@ impl SuosStorm {
 
     pub(crate) fn db_windows_ui(&mut self, ctx: &egui::Context) {
         self.db_password_ui(ctx);
+        let Some(row) = self.db.edit.as_ref().map(|e| self.driver_row(e.cfg.driver)) else { return };
         let Some(e) = &mut self.db.edit else { return };
         let mut open = true;
         let mut save = false;
         let mut test = false;
         let mut pick_file = false;
+        let mut download = false;
         let title = if e.idx.is_some() { "Verbinding bewerken" } else { "Nieuwe verbinding" };
         egui::Window::new(title)
             .id(Id::new("db_conn_win"))
@@ -728,6 +879,14 @@ impl SuosStorm {
                         e.cfg = ConnCfg { name, ..ConnCfg::new(e.cfg.driver) };
                     }
                     ui.end_row();
+                    if before == e.cfg.driver && !matches!(row, DriverRow::Ready) {
+                        ui.label("Driver");
+                        ui.vertical(|ui| {
+                            ui.set_max_width(300.0);
+                            download = driver_row_ui(ui, e.cfg.driver, row.clone());
+                        });
+                        ui.end_row();
+                    }
                     if e.cfg.driver == Driver::Sqlite {
                         ui.label("Bestand");
                         ui.horizontal(|ui| {
@@ -803,6 +962,11 @@ impl SuosStorm {
                 if let Some(e) = &mut self.db.edit {
                     e.cfg.file = p.display().to_string();
                 }
+            }
+        }
+        if download {
+            if let Some(d) = self.db.edit.as_ref().map(|e| e.cfg.driver) {
+                self.db_download_driver(ctx, d);
             }
         }
         let Some(e) = &mut self.db.edit else { return };

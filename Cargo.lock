@@ -4016,25 +4016,48 @@ dependencies = [
  "ed25519-dalek",
  "eframe",
  "image",
- "mysql",
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",
  "png",
- "postgres",
  "regex",
  "resvg",
  "rfd",
  "rusqlite",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tokio-postgres-rustls",
+ "suosstorm-dbproto",
  "tungstenite",
- "webpki-roots",
  "windows 0.58.0",
  "winresource",
+]
+
+[[package]]
+name = "suosstorm-db-mysql"
+version = "1.0.0"
+dependencies = [
+ "mysql",
+ "suosstorm-dbproto",
+]
+
+[[package]]
+name = "suosstorm-db-postgres"
+version = "1.0.0"
+dependencies = [
+ "postgres",
+ "rustls",
+ "suosstorm-dbproto",
+ "tokio-postgres-rustls",
+ "webpki-roots",
+]
+
+[[package]]
+name = "suosstorm-dbproto"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

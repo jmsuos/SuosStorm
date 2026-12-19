@@ -1,0 +1,15 @@
+[package]
+name = "suosstorm-db-postgres"
+version = "1.0.0"
+edition = "2021"
+description = "PostgreSQL-driver voor SuosStorm (helperprogramma)"
+license = "MIT"
+publish = false
+
+[dependencies]
+suosstorm-dbproto = { path = "../../dbproto" }
+postgres = "0.19"
+# TLS met rustls/ring (geen OpenSSL), gecontroleerd tegen de Mozilla-rootcertificaten
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"

@@ -1,0 +1,180 @@
+name: Drivers
+
+# De databasedrivers (MySQL/MariaDB, PostgreSQL) zijn losse programma's die SuosStorm
+# pas downloadt als je ze nodig hebt. Ze worden alleen gebouwd als er aan de drivers of
+# het protocol iets verandert, zodat de gewone build ze niet hoeft te compileren.
+# Een push naar main zet ze (ondertekend) bij de pre-release drivers-v<protocol>.
+on:
+  push:
+    branches: [main]
+    paths: ['dbproto/**', 'drivers/**', '.github/workflows/drivers.yml']
+  pull_request:
+    paths: ['dbproto/**', 'drivers/**', '.github/workflows/drivers.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  PKGS: -p suosstorm-db-mysql -p suosstorm-db-postgres
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: drivers
+      - name: Tests
+        timeout-minutes: 20
+        run: cargo test --profile ci --locked -p suosstorm-dbproto ${{ env.PKGS }}
+      - name: Bouwen
+        shell: bash
+        run: |
+          cargo build --release --locked $PKGS
+          mkdir -p dist
+          for d in mysql postgres; do
+            cp target/release/suosstorm-db-$d.exe dist/suosstorm-db-$d-windows-x64.exe
+            dist/suosstorm-db-$d-windows-x64.exe --version
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: drivers-windows
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    # 22.04 (glibc 2.35), net als SuosStorm zelf
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: drivers
+      - name: Hulpmiddelen voor arm64
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu
+      - name: Tests
+        timeout-minutes: 20
+        run: cargo test --profile ci --locked -p suosstorm-dbproto $PKGS
+      - name: Bouwen (amd64 en arm64)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: |
+          cargo build --release --locked $PKGS --target x86_64-unknown-linux-gnu
+          cargo build --release --locked $PKGS --target aarch64-unknown-linux-gnu
+          mkdir -p dist
+          for d in mysql postgres; do
+            install -m 0755 target/x86_64-unknown-linux-gnu/release/suosstorm-db-$d dist/suosstorm-db-$d-linux-amd64
+            install -m 0755 target/aarch64-unknown-linux-gnu/release/suosstorm-db-$d dist/suosstorm-db-$d-linux-arm64
+            dist/suosstorm-db-$d-linux-amd64 --version
+            file dist/suosstorm-db-$d-linux-arm64 | grep -q aarch64
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: drivers-linux
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: drivers
+      - name: Tests
+        timeout-minutes: 20
+        run: cargo test --profile ci --locked -p suosstorm-dbproto $PKGS
+      - name: Bouwen (universeel)
+        run: |
+          cargo build --release --locked $PKGS --target aarch64-apple-darwin
+          cargo build --release --locked $PKGS --target x86_64-apple-darwin
+          mkdir -p dist
+          for d in mysql postgres; do
+            lipo -create -output dist/suosstorm-db-$d-macos \
+              target/aarch64-apple-darwin/release/suosstorm-db-$d target/x86_64-apple-darwin/release/suosstorm-db-$d
+            chmod 0755 dist/suosstorm-db-$d-macos
+            dist/suosstorm-db-$d-macos --version
+            lipo -archs dist/suosstorm-db-$d-macos
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: drivers-macos
+          path: dist/*
+          if-no-files-found: error
+
+  # Verzamelen en ondertekenen draait altijd als proef; alleen main publiceert.
+  release:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: drivers-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: artifacts
+          pattern: drivers-*
+          merge-multiple: true
+      - name: Verzamelen
+        run: |
+          mkdir release
+          cp artifacts/* release/
+          chmod 0755 release/*-linux-* release/*-macos
+          (cd release && sha256sum * > SHA256SUMS)
+          cat release/SHA256SUMS
+          proto=$(grep -Eo 'pub const PROTOCOL: u32 = [0-9]+' dbproto/src/lib.rs | grep -Eo '[0-9]+$')
+          echo "TAG=drivers-v$proto" >> "$GITHUB_ENV"
+      - name: SHA256SUMS ondertekenen (releasesleutel)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          has_keys=false
+          grep -q 'BEGIN PUBLIC KEY' installer/signing-keys.pem && has_keys=true
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            if $has_keys && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+              echo "::error title=Drivers niet ondertekend::SuosStorm weigert niet-ondertekende drivers. Voeg het geheim UPDATE_SIGNING_KEY toe."
+              exit 1
+            fi
+            echo "::warning title=Niet ondertekend::Geen geheim UPDATE_SIGNING_KEY (normaal bij een PR van een fork)."
+            exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/signing.pem"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in release/SHA256SUMS -out "$RUNNER_TEMP/sig"
+          rm -f "$key"
+          base64 -w0 "$RUNNER_TEMP/sig" > release/SHA256SUMS.sig
+          echo >> release/SHA256SUMS.sig
+          if $has_keys; then
+            openssl pkeyutl -verify -pubin -inkey installer/signing-keys.pem -rawin -in release/SHA256SUMS -sigfile "$RUNNER_TEMP/sig"
+            echo "::notice title=Drivers ondertekend::SHA256SUMS.sig klopt met de sleutel in SuosStorm"
+          fi
+      - name: Publiceren bij ${{ env.TAG }}
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # een pre-release, zodat de updater van SuosStorm (releases/latest) hem overslaat
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Databasedrivers (protocol ${TAG#drivers-v})" \
+              --notes "MySQL/MariaDB- en PostgreSQL-drivers voor SuosStorm. Je hoeft hier niets te downloaden: SuosStorm haalt ze zelf op via **Driver downloaden** bij een nieuwe databaseverbinding."
+          fi
+          # eerst de programma's, als laatste de controlesommen en de handtekening
+          gh release upload "$TAG" release/suosstorm-db-* --clobber
+          gh release upload "$TAG" release/SHA256SUMS* --clobber
+          echo "::notice title=Gepubliceerd::$(ls release | tr '\n' ' ')"

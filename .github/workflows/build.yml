@@ -3,13 +3,16 @@ name: Build
 # Bij elke push/PR: tests en alle builds (te downloaden als artefacten van de run).
 # Een versietag zoals v1.0.1 (gepusht met git, of aangemaakt op GitHub via
 # "Draft a new release") zet daarnaast alle downloads bij die release.
+# Alleen de databasedrivers gewijzigd? Die bouwt drivers.yml; SuosStorm zelf niet opnieuw.
 on:
   push:
     branches: [main]
     tags: ['v*']
+    paths-ignore: ['drivers/**', '.github/workflows/drivers.yml']
   release:
     types: [published]
   pull_request:
+    paths-ignore: ['drivers/**', '.github/workflows/drivers.yml']
   workflow_dispatch:
 
 # Standaard alleen lezen; alleen de job "release" mag een GitHub-release schrijven.
