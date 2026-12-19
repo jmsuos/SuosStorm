@@ -12,6 +12,7 @@ mod cursors;
 mod db;
 mod dbui;
 mod deco;
+mod drivers;
 mod deploy;
 mod deployui;
 mod jsdebug;
@@ -1877,6 +1878,9 @@ impl SuosStorm {
     fn build(egui_ctx: &egui::Context, persist: Persist) -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let shell = if terminal::SHELLS.iter().any(|s| s.0 == persist.shell) { persist.shell.clone() } else { terminal::SHELLS[0].0.to_string() };
+        if let Some(d) = eframe::storage_dir(APP_NAME) {
+            db::set_drivers_dir(d.join("drivers"));
+        }
         let mut app = SuosStorm {
             persist,
             root: None,

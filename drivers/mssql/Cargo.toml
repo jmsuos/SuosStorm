@@ -1,0 +1,16 @@
+[package]
+name = "suosstorm-db-mssql"
+version = "1.0.0"
+edition = "2021"
+description = "Microsoft SQL Server-driver voor SuosStorm (helperprogramma)"
+license = "MIT"
+publish = false
+
+[dependencies]
+# tiberius 0.13 met rustls 0.23 (aws-lc; 0.12 zat nog op rustls 0.21 met bekende lekken)
+suosstorm-dbproto = { path = "../../dbproto" }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "time"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+futures-util = { version = "0.3", default-features = false }
+time = { version = "0.3", default-features = false }
