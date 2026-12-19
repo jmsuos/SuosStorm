@@ -8,10 +8,10 @@
 ; krijgt een installatie in Program Files.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef AppVersionNum
-  #define AppVersionNum "1.2.0.0"
+  #define AppVersionNum "1.3.0.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\windows"
