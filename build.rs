@@ -1,5 +1,5 @@
 //! Huisstijl: maakt bij het bouwen uit de bronafbeeldingen in `assets/`
-//! - `suosstorm.ico` voor de .exe: kleine formaten (≤ 40 px) tonen een uitsnede van
+//! - `suosstorm.ico` voor de .exe: kleine formaten (≤ 48 px) tonen een uitsnede van
 //!   het gezicht (het volledige logo is daar onleesbaar), grotere het hele icoon,
 //! - `icon_small.png` (gezicht, 64 px) voor het venster-/taakbalkicoon en de menubalk,
 //! - `logo.png` voor het welkomstscherm en "Over SuosStorm".
@@ -14,7 +14,7 @@ const ICON_SRC: &str = "assets/SuosStorm_icon.png";
 const LOGO_SRC: &str = "assets/SuosStorm_full.png";
 
 /// Uitsnede (x, y, zijde) van het gezicht in SuosStorm_icon.png, als fractie van de breedte.
-const FACE: (f32, f32, f32) = (260.0 / 1254.0, 10.0 / 1254.0, 620.0 / 1254.0);
+const FACE: (f32, f32, f32) = (730.0 / 2000.0, 290.0 / 2000.0, 570.0 / 2000.0);
 
 fn png_bytes(img: &RgbaImage) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -77,7 +77,7 @@ fn main() {
         let frames: Vec<image::codecs::ico::IcoFrame> = [16u32, 20, 24, 32, 40, 48, 64, 128, 256]
             .iter()
             .map(|&s| {
-                let img = if s <= 40 { face(&icon, s) } else { square(&icon, s) };
+                let img = if s <= 48 { face(&icon, s) } else { square(&icon, s) };
                 image::codecs::ico::IcoFrame::as_png(img.as_raw(), s, s, ExtendedColorType::Rgba8).expect("ICO-frame mislukt")
             })
             .collect();

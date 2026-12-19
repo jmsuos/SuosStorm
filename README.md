@@ -1,25 +1,34 @@
 <div align="center">
 
-<img src="assets/SuosStorm_full.png" alt="SuosStorm" width="440">
+<img src="assets/banner.jpg" alt="SuosStorm: een lichtgewicht, native code-IDE" width="100%">
+
+<br>
+
+<img src="assets/SuosStorm_full.png" alt="SuosStorm-logo" width="150">
 
 # SuosStorm
 
 **Een lichtgewicht, native code-IDE in de geest van PhpStorm.**
 <br>
-Eén programma van een paar megabyte: geen Java, geen Electron, geen webview.
+Eén programma van een paar megabyte: geen Java, geen Electron, geen webview. Wel een storm aan functies.
 
-[![Versie](https://img.shields.io/badge/versie-1.2.0-ff2a6d?style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases)
-[![Rust](https://img.shields.io/badge/Rust-egui%200.29-f74c00?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/emilk/egui)
-[![Licentie](https://img.shields.io/badge/licentie-MIT-05d9e8?style=for-the-badge)](LICENSE)
+[![Nieuwste release](https://img.shields.io/github/v/release/jmsuos/SuosStorm?label=release&color=ff3d7f&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/jmsuos/SuosStorm/total?label=downloads&color=9b6bff&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/jmsuos/SuosStorm/build.yml?branch=main&label=build&style=for-the-badge)](https://github.com/jmsuos/SuosStorm/actions/workflows/build.yml)
+[![Licentie](https://img.shields.io/badge/licentie-MIT-3cd7ff?style=for-the-badge)](LICENSE)
 <br>
-![Windows](https://img.shields.io/badge/Windows-0078D4?style=flat-square&logo=windows11&logoColor=white)
-![macOS](https://img.shields.io/badge/macOS%2011%2B-000000?style=flat-square&logo=apple&logoColor=white)
-![Ubuntu](https://img.shields.io/badge/Ubuntu%2022.04%2B-E95420?style=flat-square&logo=ubuntu&logoColor=white)
-![Linux Mint](https://img.shields.io/badge/Linux%20Mint%2021%2B-87CF3E?style=flat-square&logo=linuxmint&logoColor=white)
+![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-121331?style=flat-square&logo=windows11&logoColor=white)
+![macOS](https://img.shields.io/badge/macOS-11%2B-121331?style=flat-square&logo=apple&logoColor=white)
+![Ubuntu](https://img.shields.io/badge/Ubuntu-22.04%2B-121331?style=flat-square&logo=ubuntu&logoColor=white)
+![Linux Mint](https://img.shields.io/badge/Linux%20Mint-21%2B-121331?style=flat-square&logo=linuxmint&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-egui%200.29-121331?style=flat-square&logo=rust&logoColor=white)
+
+### [⬇️ Download de nieuwste versie](https://github.com/jmsuos/SuosStorm/releases/latest)
 
 [Installeren](#-installeren) ·
 [Eerste stappen](#-eerste-stappen) ·
 [Functies](#-functies) ·
+[Wat is er nieuw](#-wat-is-er-nieuw) ·
 [Sneltoetsen](#%EF%B8%8F-sneltoetsen) ·
 [Zelf bouwen](#%EF%B8%8F-zelf-bouwen)
 
@@ -71,6 +80,23 @@ Chat met Claude Code over je project in een eigen paneel, met live antwoorden, d
 </td>
 </tr>
 </table>
+
+<p align="center">
+  <img src="assets/banner-ide.jpg" alt="SuosStorm: editor, debugger, Git en terminal in één venster" width="100%">
+</p>
+
+---
+
+## 🆕 Wat is er nieuw
+
+| Versie | Hoogtepunten |
+|---|---|
+| **1.3.0** | ⚡ Nieuwe huisstijl: nieuw logo en icoon, het Vice City-thema in stormtinten (storm-indigo, bandana-roze, bliksemcyaan) en een welkomstscherm met onweerswolken en bliksem boven de zonsondergang. 🥚 `/buddy` in het Claude-paneel: je eigen ASCII-maatje naast de invoer. |
+| **1.2.0** | 🛡️ Beperkte modus voor onbekende projecten en beveiligingsverbeteringen, updatestatus in *Over SuosStorm*, onderpaneel onthoudt zijn hoogte. |
+| **1.1.0** | 🤖 Claude Code-paneel en een rechtermuisknopmenu in de editor. |
+| **1.0.0** | 🎉 Eerste release voor Windows, macOS en Linux. |
+
+Alle details staan bij de [releases](https://github.com/jmsuos/SuosStorm/releases).
 
 ---
 
@@ -524,7 +550,7 @@ Menu's, *Overal zoeken* en `F1` tonen altijd je eigen toetsen.
 
 | Thema | Sfeer |
 |---|---|
-| 🌴 **Vice City** (standaard) | Miami Vice / GTA VI: neonroze, zonsondergang en een synthwave-welkomstscherm met palmbomen |
+| 🌴 **Vice City** (standaard) | Miami Vice in de storm: storm-indigo, neonroze, bliksemcyaan en een synthwave-welkomstscherm met zonsondergang, palmbomen, onweerswolken en bliksem |
 | 🌃 **Neon Nacht** | Cyberpunk |
 | ☀️ **Ocean Drive** | Licht |
 | 🌑 **Darcula** | Klassiek donker |
@@ -769,6 +795,8 @@ SuosStorm is een lichte editor en geen volledige PhpStorm.
 
 <div align="center">
 
-Gemaakt met 🦀 Rust en 🌴 neon · [MIT-licentie](LICENSE)
+<img src="assets/SuosStorm_icon.png" alt="" width="64">
+
+Gemaakt met 🦀 Rust, 🌴 neon en ⚡ een flinke storm · [MIT-licentie](LICENSE)
 
 </div>
