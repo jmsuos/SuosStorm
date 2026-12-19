@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.jpg" alt="SuosStorm: a lightweight, native code IDE" width="100%">
+<img src="docs/readme/logo.png" alt="SuosStorm" width="200">
 
 # SuosStorm
 
@@ -78,7 +78,7 @@ Chat with Claude Code about your project in its own panel, with live answers, di
 </table>
 
 <p align="center">
-  <img src="assets/banner-ide.jpg" alt="SuosStorm: editor, debugger, Git and terminal in one window" width="100%">
+  <img src="docs/readme/screenshot.png" alt="SuosStorm: editor, project tree and Git panel" width="100%">
 </p>
 
 ## 📦 Download
@@ -117,6 +117,10 @@ All files are on the [Releases](https://github.com/jmsuos/SuosStorm/releases) pa
 Your last project, open tabs, window size and settings are remembered (and saved automatically every 20 seconds). If you quit with unsaved work, SuosStorm asks what to do first.
 
 ## 🧭 Features
+
+<p align="center">
+  <img src="docs/readme/banner-wide.jpg" alt="" width="100%">
+</p>
 
 <details open>
 <summary><b>Contents of this section</b></summary>
@@ -830,6 +834,10 @@ SuosStorm is released under the **MIT license**. See [`LICENSE`](LICENSE) for th
 
 ## 🇳🇱 Nederlands
 
+<p align="center">
+  <img src="docs/readme/banner.jpg" alt="" width="100%">
+</p>
+
 **SuosStorm** is een lichtgewicht, native code-IDE in de geest van PhpStorm, voor Windows, macOS en Linux. Eén programma van een paar megabyte: geen Java, geen Electron, geen webview. Met taalservers, een debugger voor PHP, JavaScript/TypeScript en Python, Git, terminal, HTTP-client, testrunner, database, deployment en een Claude Code-paneel. De interface is in het Nederlands.
 
 ### 📦 Downloaden
@@ -856,7 +864,7 @@ Zelf bouwen: installeer Rust via <https://rustup.rs> en draai `build.bat` of `ca
 
 <br>
 
-<img src="assets/SuosStorm_icon.png" alt="" width="64">
+<img src="docs/readme/logo.png" alt="" width="64">
 
 <sub>Copyright © 2026 J.M. Suos · [MIT license](LICENSE)</sub>
 
