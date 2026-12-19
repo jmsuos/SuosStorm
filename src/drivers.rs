@@ -99,6 +99,32 @@ mod tests {
         assert_eq!(platform(), Some("macos"));
     }
 
+    /// Echte download uit de release drivers-v1 (netwerk), zoals de knop "Driver downloaden",
+    /// en daarna een echte verbinding via het gedownloade DuckDB-programma.
+    #[test]
+    #[ignore]
+    fn real_download() {
+        use crate::db::{ConnCfg, Req, Resp};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("suos_drivers_{}", std::process::id()));
+        db::set_drivers_dir(dir.clone());
+        for d in [Driver::MySql, Driver::Postgres, Driver::MsSql, Driver::DuckDb] {
+            let p = install(d, &dir, "test", &|_, _| {}).unwrap_or_else(|e| panic!("{}: {e}", d.name()));
+            let out = std::process::Command::new(&p).arg("--version").output().unwrap();
+            let v = String::from_utf8_lossy(&out.stdout);
+            assert!(v.contains(&format!("protocol {PROTOCOL}")), "{}: {v}", d.name());
+            assert_eq!(db::driver_path(d).as_deref(), Some(p.as_path()));
+        }
+        let s = db::connect(&ConnCfg::new(Driver::DuckDb), "", Arc::new(|| {}));
+        let wait = || s.rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(wait(), Resp::Connected(v) if v.starts_with("DuckDB")));
+        s.send(Req::Query("SELECT 6 * 7 AS antwoord".into(), 10));
+        assert!(matches!(wait(), Resp::Result(Ok(r)) if r.rows == vec![vec![Some("42".to_string())]]));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn replaces_existing() {
         let dir = std::env::temp_dir().join(format!("suos_drv_{}", std::process::id()));
