@@ -91,22 +91,22 @@ fn palette(th: &Theme) -> Palette {
     } else {
         Palette {
             sky: [
-                Color32::from_rgb(0x0B, 0x05, 0x1C),
-                Color32::from_rgb(0x2A, 0x0C, 0x48),
-                Color32::from_rgb(0x8E, 0x1F, 0x6B),
+                Color32::from_rgb(0x07, 0x08, 0x1E),
+                Color32::from_rgb(0x1E, 0x1A, 0x55),
+                Color32::from_rgb(0x7A, 0x22, 0x78),
                 Color32::from_rgb(0xFF, 0x6A, 0x5C),
             ],
             sun_top: Color32::from_rgb(0xFF, 0xE0, 0x66),
             sun_bottom: Color32::from_rgb(0xFF, 0x2E, 0x97),
-            ground: Color32::from_rgb(0x12, 0x06, 0x26),
-            grid: Color32::from_rgb(0xFF, 0x4F, 0xA3),
+            ground: Color32::from_rgb(0x0C, 0x0A, 0x26),
+            grid: Color32::from_rgb(0xFF, 0x3D, 0x7F),
             horizon: Color32::from_rgb(0xFF, 0xB0, 0x5C),
             palm: Color32::from_rgb(0x08, 0x03, 0x12),
         }
     }
 }
 
-/// Synthwave-zonsondergang: lucht, sterren, gestreepte zon, neonraster en palmbomen.
+/// Synthwave-zonsondergang: lucht, sterren, (storm,) gestreepte zon, neonraster en palmbomen.
 pub fn synthwave(p: &Painter, r: Rect, th: &Theme) {
     let pal = palette(th);
     let horizon = r.top() + r.height() * 0.60;
@@ -123,6 +123,11 @@ pub fn synthwave(p: &Painter, r: Rect, th: &Theme) {
         let s = 0.6 + rnd(i * 3 + 3) * 1.2;
         let a = (60.0 + rnd(i * 7) * 150.0) as u8;
         p.circle_filled(pos2(x, y), s, Color32::from_white_alpha(a));
+    }
+
+    // storm (Vice City, zoals in het logo): wolken met bliksem achter de zon
+    if th.id == "vice" {
+        storm(p, r, horizon, th);
     }
 
     // zon met gloed
@@ -198,6 +203,55 @@ pub fn synthwave(p: &Painter, r: Rect, th: &Theme) {
     palm(p, pos2(r.left() + r.width() * 0.07, r.bottom() + 8.0), h * 0.78, 0.22, pal.palm);
     palm(p, pos2(r.left() + r.width() * 0.17, r.bottom() + 8.0), h * 0.52, -0.10, pal.palm);
     palm(p, pos2(r.right() - r.width() * 0.08, r.bottom() + 8.0), h * 0.70, -0.24, pal.palm);
+}
+
+/// Donkere stormwolken bovenin met twee bliksemschichten (vast patroon, geen animatie).
+fn storm(p: &Painter, r: Rect, horizon: f32, th: &Theme) {
+    let sky_h = horizon - r.top();
+    let cloud = Color32::from_rgb(0x2A, 0x2C, 0x6A);
+    let rim = th.brand_purple;
+    // wolkenbanken: overlappende cirkels in drie dekkende lagen (paarse rand eronder,
+    // lichtere bovenkant, donkere kern), zodat er geen naden zichtbaar zijn
+    let banks = [(0.12_f32, 0.16_f32, 0.30_f32), (0.86, 0.12, 0.34), (0.62, 0.05, 0.22)];
+    let puffs: Vec<(Pos2, f32)> = banks
+        .iter()
+        .enumerate()
+        .flat_map(|(k, &(fx, fy, w))| {
+            let c0 = pos2(r.left() + fx * r.width(), r.top() + fy * sky_h);
+            let width = w * r.width();
+            (0..9u32).map(move |i| {
+                let t = i as f32 / 8.0 - 0.5;
+                let rad = width * (0.14 + 0.08 * rnd(k as u32 * 31 + i)) * (1.0 - t.abs() * 0.8);
+                (pos2(c0.x + t * width, c0.y - (1.0 - (t * 2.0).abs()) * rad * 0.5), rad)
+            })
+        })
+        .collect();
+    for &(c, rad) in &puffs {
+        p.circle_filled(c + vec2(0.0, rad * 0.16), rad, mix(cloud, rim, 0.55));
+    }
+    for &(c, rad) in &puffs {
+        p.circle_filled(c - vec2(0.0, rad * 0.06), rad, mix(cloud, Color32::from_rgb(0x8A, 0x90, 0xD8), 0.35));
+    }
+    for &(c, rad) in &puffs {
+        p.circle_filled(c + vec2(0.0, rad * 0.04), rad * 0.97, cloud);
+    }
+    // bliksem: zigzag met gloed, vanaf de wolken omlaag
+    for (k, (fx, len, lean)) in [(0.16_f32, 0.55_f32, 0.10_f32), (0.82, 0.62, -0.12)].iter().enumerate() {
+        let mut pts = vec![pos2(r.left() + fx * r.width(), r.top() + 0.18 * sky_h)];
+        let steps = 7;
+        for i in 1..=steps {
+            let f = i as f32 / steps as f32;
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let jitter = (0.4 + rnd(k as u32 * 17 + i as u32)) * 0.025 * r.width() * side;
+            let prev = pts[pts.len() - 1];
+            let y = r.top() + (0.18 + len * f) * sky_h;
+            pts.push(pos2(prev.x + jitter + lean * r.width() * 0.05, y));
+        }
+        for (w, a) in [(14.0_f32, 18u8), (7.0, 45), (3.0, 140)] {
+            p.add(Shape::line(pts.clone(), Stroke::new(w, alpha(th.accent2, a))));
+        }
+        p.add(Shape::line(pts, Stroke::new(1.4_f32, Color32::from_rgb(0xE6, 0xF8, 0xFF))));
+    }
 }
 
 /// Punt op een kwadratische Bézier-curve.
