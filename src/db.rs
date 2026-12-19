@@ -232,7 +232,7 @@ pub fn quote_ident(driver: Driver, name: &str) -> String {
 /// het standaardschema als `schema.tabel`.
 pub fn browse_sql(driver: Driver, table: &str, n: usize) -> String {
     let name = match table.split_once('.') {
-        Some((s, t)) if matches!(driver, Driver::Postgres | Driver::MsSql) => format!("{}.{}", quote_ident(driver, s), quote_ident(driver, t)),
+        Some((s, t)) if matches!(driver, Driver::Postgres | Driver::MsSql | Driver::DuckDb) => format!("{}.{}", quote_ident(driver, s), quote_ident(driver, t)),
         _ => quote_ident(driver, table),
     };
     match driver {

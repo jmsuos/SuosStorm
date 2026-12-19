@@ -1,6 +1,6 @@
 name: Drivers
 
-# De databasedrivers (MySQL/MariaDB, PostgreSQL, SQL Server) zijn losse programma's die SuosStorm
+# De databasedrivers (MySQL/MariaDB, PostgreSQL, SQL Server, DuckDB) zijn losse programma's die SuosStorm
 # pas downloadt als je ze nodig hebt. Ze worden alleen gebouwd als er aan de drivers of
 # het protocol iets verandert, zodat de gewone build ze niet hoeft te compileren.
 # Een push naar main zet ze (ondertekend) bij de pre-release drivers-v<protocol>.
@@ -17,7 +17,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  PKGS: -p suosstorm-db-mysql -p suosstorm-db-postgres -p suosstorm-db-mssql
+  PKGS: -p suosstorm-db-mysql -p suosstorm-db-postgres -p suosstorm-db-mssql -p suosstorm-db-duckdb
 
 jobs:
   windows:
@@ -29,14 +29,15 @@ jobs:
         with:
           key: drivers
       - name: Tests
-        timeout-minutes: 20
+        # DuckDB (C++) maakt de eerste build lang
+        timeout-minutes: 60
         run: cargo test --profile ci --locked -p suosstorm-dbproto ${{ env.PKGS }}
       - name: Bouwen
         shell: bash
         run: |
           cargo build --release --locked $PKGS
           mkdir -p dist
-          for d in mysql postgres mssql; do
+          for d in mysql postgres mssql duckdb; do
             cp target/release/suosstorm-db-$d.exe dist/suosstorm-db-$d-windows-x64.exe
             dist/suosstorm-db-$d-windows-x64.exe --version
           done
@@ -58,19 +59,21 @@ jobs:
         with:
           key: drivers
       - name: Hulpmiddelen voor arm64
-        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu
+        run: sudo apt-get update -q && sudo apt-get install -y -q gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
       - name: Tests
-        timeout-minutes: 20
+        # DuckDB (C++) maakt de eerste build lang
+        timeout-minutes: 60
         run: cargo test --profile ci --locked -p suosstorm-dbproto $PKGS
       - name: Bouwen (amd64 en arm64)
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
         run: |
           cargo build --release --locked $PKGS --target x86_64-unknown-linux-gnu
           cargo build --release --locked $PKGS --target aarch64-unknown-linux-gnu
           mkdir -p dist
-          for d in mysql postgres mssql; do
+          for d in mysql postgres mssql duckdb; do
             install -m 0755 target/x86_64-unknown-linux-gnu/release/suosstorm-db-$d dist/suosstorm-db-$d-linux-amd64
             install -m 0755 target/aarch64-unknown-linux-gnu/release/suosstorm-db-$d dist/suosstorm-db-$d-linux-arm64
             dist/suosstorm-db-$d-linux-amd64 --version
@@ -93,14 +96,15 @@ jobs:
         with:
           key: drivers
       - name: Tests
-        timeout-minutes: 20
+        # DuckDB (C++) maakt de eerste build lang
+        timeout-minutes: 60
         run: cargo test --profile ci --locked -p suosstorm-dbproto $PKGS
       - name: Bouwen (universeel)
         run: |
           cargo build --release --locked $PKGS --target aarch64-apple-darwin
           cargo build --release --locked $PKGS --target x86_64-apple-darwin
           mkdir -p dist
-          for d in mysql postgres mssql; do
+          for d in mysql postgres mssql duckdb; do
             lipo -create -output dist/suosstorm-db-$d-macos \
               target/aarch64-apple-darwin/release/suosstorm-db-$d target/x86_64-apple-darwin/release/suosstorm-db-$d
             chmod 0755 dist/suosstorm-db-$d-macos
@@ -172,7 +176,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --prerelease --latest=false --target "$GITHUB_SHA" \
               --title "Databasedrivers (protocol ${TAG#drivers-v})" \
-              --notes "MySQL/MariaDB-, PostgreSQL- en SQL Server-drivers voor SuosStorm. Je hoeft hier niets te downloaden: SuosStorm haalt ze zelf op via **Driver downloaden** bij een nieuwe databaseverbinding."
+              --notes "MySQL/MariaDB-, PostgreSQL-, SQL Server- en DuckDB-drivers voor SuosStorm. Je hoeft hier niets te downloaden: SuosStorm haalt ze zelf op via **Driver downloaden** bij een nieuwe databaseverbinding."
           fi
           # eerst de programma's, als laatste de controlesommen en de handtekening
           gh release upload "$TAG" release/suosstorm-db-* --clobber

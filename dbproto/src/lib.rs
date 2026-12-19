@@ -29,25 +29,32 @@ pub enum Driver {
     Sqlite,
     /// Microsoft SQL Server (ook Azure SQL)
     MsSql,
+    /// DuckDB: een bestand, of een database in het geheugen
+    DuckDb,
 }
 
 impl Driver {
-    pub const ALL: [Driver; 4] = [Driver::MySql, Driver::Postgres, Driver::MsSql, Driver::Sqlite];
+    pub const ALL: [Driver; 5] = [Driver::MySql, Driver::Postgres, Driver::MsSql, Driver::Sqlite, Driver::DuckDb];
     pub fn name(self) -> &'static str {
         match self {
             Driver::MySql => "MySQL / MariaDB",
             Driver::Postgres => "PostgreSQL",
             Driver::Sqlite => "SQLite",
             Driver::MsSql => "SQL Server",
+            Driver::DuckDb => "DuckDB",
         }
     }
     pub fn default_port(self) -> u16 {
         match self {
             Driver::MySql => 3306,
             Driver::Postgres => 5432,
-            Driver::Sqlite => 0,
+            Driver::Sqlite | Driver::DuckDb => 0,
             Driver::MsSql => 1433,
         }
+    }
+    /// Een databasebestand in plaats van een server (geen host, gebruiker of wachtwoord).
+    pub fn is_file(self) -> bool {
+        matches!(self, Driver::Sqlite | Driver::DuckDb)
     }
     /// Naam van het helperprogramma (zonder `.exe`); `None` = ingebouwd.
     pub fn helper(self) -> Option<&'static str> {
@@ -55,6 +62,7 @@ impl Driver {
             Driver::MySql => Some("suosstorm-db-mysql"),
             Driver::Postgres => Some("suosstorm-db-postgres"),
             Driver::MsSql => Some("suosstorm-db-mssql"),
+            Driver::DuckDb => Some("suosstorm-db-duckdb"),
             Driver::Sqlite => None,
         }
     }
@@ -70,7 +78,7 @@ pub struct ConnCfg {
     pub port: u16,
     pub user: String,
     pub database: String,
-    /// SQLite: pad naar het bestand
+    /// SQLite/DuckDB: pad naar het bestand (DuckDB: leeg = in het geheugen)
     pub file: String,
     /// MySQL/PostgreSQL/SQL Server: versleutelde verbinding (TLS)
     pub tls: bool,
@@ -87,13 +95,13 @@ impl ConnCfg {
         ConnCfg {
             name: String::new(),
             driver,
-            host: if driver == Driver::Sqlite { String::new() } else { "127.0.0.1".into() },
+            host: if driver.is_file() { String::new() } else { "127.0.0.1".into() },
             port: driver.default_port(),
             user: match driver {
                 Driver::MySql => "root".into(),
                 Driver::Postgres => "postgres".into(),
                 Driver::MsSql => "sa".into(),
-                Driver::Sqlite => String::new(),
+                Driver::Sqlite | Driver::DuckDb => String::new(),
             },
             database: String::new(),
             file: String::new(),
@@ -104,7 +112,8 @@ impl ConnCfg {
     /// Korte omschrijving voor de lijst.
     pub fn summary(&self) -> String {
         match self.driver {
-            Driver::Sqlite => self.file.clone(),
+            Driver::DuckDb if self.file.trim().is_empty() => "(in het geheugen)".into(),
+            Driver::Sqlite | Driver::DuckDb => self.file.clone(),
             _ => {
                 let db = if self.database.is_empty() { String::new() } else { format!("/{}", self.database) };
                 format!("{}@{}:{}{db}", self.user, self.host, self.port)
@@ -113,7 +122,7 @@ impl ConnCfg {
     }
 
     pub fn needs_password(&self) -> bool {
-        self.driver != Driver::Sqlite
+        !self.driver.is_file()
     }
 }
 

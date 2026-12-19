@@ -489,7 +489,7 @@ impl SuosStorm {
             });
         });
         if self.persist.db_conns.is_empty() {
-            ui.label(RichText::new("Nog geen verbindingen. Voeg er een toe voor MySQL/MariaDB, PostgreSQL, SQL Server of SQLite.").color(th().text_dim));
+            ui.label(RichText::new("Nog geen verbindingen. Voeg er een toe voor MySQL/MariaDB, PostgreSQL, SQL Server, SQLite of DuckDB.").color(th().text_dim));
             return;
         }
         let mut connect: Option<String> = None;
@@ -881,10 +881,11 @@ impl SuosStorm {
                         });
                         ui.end_row();
                     }
-                    if e.cfg.driver == Driver::Sqlite {
+                    if e.cfg.driver.is_file() {
+                        let hint = if e.cfg.driver == Driver::DuckDb { "leeg = in het geheugen" } else { "database.sqlite" };
                         ui.label("Bestand");
                         ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut e.cfg.file).desired_width(200.0).hint_text("database.sqlite"));
+                            ui.add(egui::TextEdit::singleline(&mut e.cfg.file).desired_width(200.0).hint_text(hint));
                             if ui.button("…").clicked() {
                                 pick_file = true;
                             }
@@ -908,7 +909,7 @@ impl SuosStorm {
                         ui.label("Database");
                         ui.add(egui::TextEdit::singleline(&mut e.cfg.database).desired_width(260.0).hint_text("(optioneel)"));
                         ui.end_row();
-                        if e.cfg.driver != Driver::Sqlite {
+                        if !e.cfg.driver.is_file() {
                             ui.label("");
                             ui.checkbox(&mut e.cfg.tls, "Versleutelde verbinding (TLS)");
                             ui.end_row();
@@ -952,7 +953,9 @@ impl SuosStorm {
                 });
             });
         if pick_file {
-            if let Some(p) = self.file_dialog().and_then(|d| d.add_filter("SQLite", &["sqlite", "sqlite3", "db", "db3"]).pick_file()) {
+            let duck = self.db.edit.as_ref().is_some_and(|e| e.cfg.driver == Driver::DuckDb);
+            let (kind, exts): (&str, &[&str]) = if duck { ("DuckDB", &["duckdb", "ddb", "db"]) } else { ("SQLite", &["sqlite", "sqlite3", "db", "db3"]) };
+            if let Some(p) = self.file_dialog().and_then(|d| d.add_filter(kind, exts).pick_file()) {
                 if let Some(e) = &mut self.db.edit {
                     e.cfg.file = p.display().to_string();
                 }
