@@ -653,11 +653,16 @@ PhpStorm style. `F1` shows them in the app too, including your own changes.
 
 ## 🆕 What's new
 
-### 1.4.0
-- 🗄️ **Database drivers like in PhpStorm:** MySQL/MariaDB, PostgreSQL and, new, **SQL Server** and **DuckDB** download with one click (*Download driver*), verified and without a restart. SuosStorm itself gets smaller as a result.
+### 1.5.0
+- 🧠 **New languages:** **C#** (csharp-ls), **Java** (Eclipse JDT LS) and **C/C++** (clangd), with completion, error checking and go to definition.
+- 🔎 **`Ctrl+click` into library code, like in PhpStorm:** PHP stubs, `.d.ts` files, Python typeshed, the Rust standard library, C/C++ system headers, and decompiled .NET and JDK classes.
+- 🛠️ **TypeScript 7** works out of the box (its built-in language server is used automatically); a global npm install of TypeScript is now also found on Linux and macOS.
 
 <details>
-<summary><b>Earlier versions (1.0.0 – 1.3.0)</b></summary>
+<summary><b>Earlier versions (1.0.0 – 1.4.0)</b></summary>
+
+### 1.4.0
+- 🗄️ **Database drivers like in PhpStorm:** MySQL/MariaDB, PostgreSQL and, new, **SQL Server** and **DuckDB** download with one click (*Download driver*), verified and without a restart. SuosStorm itself gets smaller as a result.
 
 ### 1.3.0
 - ⚡ **New look:** a new logo and icon, the Vice City theme in storm tints (storm indigo, bandana pink, lightning cyan) and a welcome screen with thunderclouds and lightning over the sunset.
