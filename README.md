@@ -45,7 +45,7 @@ Starts instantly, renders with OpenGL through [egui](https://github.com/emilk/eg
 <td width="33%" valign="top">
 
 ### 🧠 Smart where it counts
-Language servers for PHP, JS/TS, HTML, CSS, JSON, Python, XML and Rust: completion, error checking, go to definition, rename, quick fixes and refactorings.
+Language servers for PHP, JS/TS, HTML, CSS, JSON, Python, XML, Rust, C#, Java and C/C++: completion, error checking, go to definition, rename, quick fixes and refactorings.
 
 </td>
 <td width="33%" valign="top">
@@ -263,7 +263,17 @@ Matches are highlighted live. Project results appear in the bottom panel; click 
 
 ### 🧠 Language servers (LSP)
 
-A language server makes the editor smart. Supported: **PHP** (Intelephense), **JavaScript/TypeScript**, **HTML/XHTML**, **CSS/SCSS/Less**, **JSON**, **Python** (Pyright), **XML** (LemMinX) and **Rust** (rust-analyzer). Install and configure them in *Settings → Language servers*; you can also set your own command per server.
+A language server makes the editor smart. Supported: **PHP** (Intelephense), **JavaScript/TypeScript**, **HTML/XHTML**, **CSS/SCSS/Less**, **JSON**, **Python** (Pyright), **XML** (LemMinX), **Rust** (rust-analyzer), **C#** (csharp-ls), **Java** (Eclipse JDT LS) and **C/C++** (clangd). Install and configure them in *Settings → Language servers*; you can also set your own command per server.
+
+Like in PhpStorm, `Ctrl+click` also works on library code: PHP built-ins open Intelephense's stubs, JS/TS the `.d.ts` files, Python the typeshed stubs, Rust the standard library source, C/C++ the system headers, and .NET and JDK classes open as decompiled source.
+
+| Language | Install | Notes |
+|---|---|---|
+| C# | `dotnet tool install --global csharp-ls` | Needs the .NET SDK. Open the folder with your `.sln` or `.csproj`. |
+| Java | `brew install jdtls`, or download [jdtls](https://download.eclipse.org/jdtls/milestones/) and put its `bin` folder in PATH | Needs Java 21+ and Python 3. Maven, Gradle and plain `.java` files. |
+| C / C++ | Windows `winget install --id LLVM.LLVM -e` · macOS `brew install llvm` · Linux `sudo apt install clangd` | For projects with their own include paths, generate a `compile_commands.json` (CMake: `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`) or add a `compile_flags.txt`. |
+| Rust | `rustup component add rust-analyzer rust-src` | `rust-src` is needed to jump into the standard library. |
+| JS / TS | `npm install -g typescript typescript-language-server` | With TypeScript 7+ SuosStorm uses its built-in server (`tsc --lsp --stdio`) automatically. |
 
 | Feature | How |
 |---|---|
@@ -643,11 +653,16 @@ PhpStorm style. `F1` shows them in the app too, including your own changes.
 
 ## 🆕 What's new
 
-### 1.4.0
-- 🗄️ **Database drivers like in PhpStorm:** MySQL/MariaDB, PostgreSQL and, new, **SQL Server** and **DuckDB** download with one click (*Download driver*), verified and without a restart. SuosStorm itself gets smaller as a result.
+### 1.5.0
+- 🧠 **New languages:** **C#** (csharp-ls), **Java** (Eclipse JDT LS) and **C/C++** (clangd), with completion, error checking and go to definition.
+- 🔎 **`Ctrl+click` into library code, like in PhpStorm:** PHP stubs, `.d.ts` files, Python typeshed, the Rust standard library, C/C++ system headers, and decompiled .NET and JDK classes.
+- 🛠️ **TypeScript 7** works out of the box (its built-in language server is used automatically); a global npm install of TypeScript is now also found on Linux and macOS.
 
 <details>
-<summary><b>Earlier versions (1.0.0 – 1.3.0)</b></summary>
+<summary><b>Earlier versions (1.0.0 – 1.4.0)</b></summary>
+
+### 1.4.0
+- 🗄️ **Database drivers like in PhpStorm:** MySQL/MariaDB, PostgreSQL and, new, **SQL Server** and **DuckDB** download with one click (*Download driver*), verified and without a restart. SuosStorm itself gets smaller as a result.
 
 ### 1.3.0
 - ⚡ **New look:** a new logo and icon, the Vice City theme in storm tints (storm indigo, bandana pink, lightning cyan) and a welcome screen with thunderclouds and lightning over the sunset.
@@ -851,7 +866,7 @@ SuosStorm werkt zichzelf bij en installeert alleen ondertekende updates.
 ### 🚀 Aan de slag
 1. **Project openen:** *Bestand → Map openen…* (`Ctrl+Shift+O`), een map in het venster slepen, of `suosstorm <map>`.
 2. **Bestand zoeken:** twee keer `Shift` en een paar letters van de naam.
-3. **Taalservers installeren:** *Instellingen* (`Ctrl+Alt+S`) → *Taalservers* → *Installeren*, of in één keer met `npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright`.
+3. **Taalservers installeren:** *Instellingen* (`Ctrl+Alt+S`) → *Taalservers* → *Installeren*, of in één keer met `npm install -g intelephense typescript typescript-language-server vscode-langservers-extracted pyright`. C#: `dotnet tool install --global csharp-ls` (.NET SDK nodig). Java: jdtls (Java 21+). C/C++: clangd (LLVM). Ctrl+klik werkt ook op bibliotheekcode: stubs, headers, de Rust-standaardbibliotheek en gedecompileerde .NET- en JDK-klassen.
 4. **Actie zoeken:** `Ctrl+Shift+A`. `F1` toont alle sneltoetsen (PhpStorm-stijl).
 5. **Thema kiezen:** `Ctrl+Alt+T` wisselt tussen Vice City, Neon Nacht, Ocean Drive en Darcula.
 
